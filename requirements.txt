@@ -1,0 +1,11 @@
+streamlit>=1.40
+numpy
+pandas
+scipy
+matplotlib
+openpyxl
+xlsxwriter
+numba
+requests
+python-docx
+Pillow
