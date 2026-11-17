@@ -31,6 +31,7 @@ def main():
         setattr(s, nome, valore)
     s.MOSTRA_GRAFICI = False
     s.CARTELLA_OUTPUT = os.path.join(job, "output")
+    s.SOTTOCARTELLA_PER_LANCIO = False      # la cartella del lancio (nell'archivio dell'app) è già unica
     os.makedirs(s.CARTELLA_OUTPUT, exist_ok=True)
 
     # cache PVGIS condivisa tra le simulazioni: evita di riscaricare 19 anni di dati per lo stesso sito

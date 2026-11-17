@@ -1,7 +1,6 @@
 # Simulatore FV + BESS - applicazione web
 
-Interfaccia a schede (menu a tendina, interruttori, campi numerici) per il simulatore `simulatore_fv_bess.py` (rev7,
-non modificato). Funziona dal browser, quindi anche da telefono: il calcolo gira su un server, sul telefono non serve codice.
+Interfaccia a schede (menu a tendina, interruttori, campi numerici) per il simulatore `simulatore_fv_bess.py` (rev8). Funziona dal browser, quindi anche da telefono: il calcolo gira su un server, sul telefono non serve codice.
 Alla fine scarichi relazione e business plan in PDF e Word, l'Excel dei risultati e l'output della console.
 
 ## File
@@ -30,4 +29,9 @@ Dal telefono, collegato alla stessa rete Wi-Fi, apri `http://IP-DEL-PC:8501`. Pe
 ## Limiti
 - Massimo 600 configurazioni per simulazione (circa 0,5 s ciascuna con numba, molto di più senza).
 - Il primo calcolo per un sito scarica 19 anni di dati PVGIS (1-2 minuti); poi restano in cache sul server.
-- Il tempo massimo di una simulazione è 40 minuti; i risultati si cancellano dopo 24 ore.
+- Il tempo massimo di una simulazione è 40 minuti.
+- Archivio: ogni simulazione resta in una cartella `AAAAMMGG_HHMMSS_nome` (cartella `archivio_simulazioni` accanto ad `app.py`,
+  oppure quella indicata dalla variabile d'ambiente `SIM_JOBS_DIR`) e si riapre dalla sezione "Archivio" in fondo alla pagina. L'app non
+  cancella né sovrascrive nulla. Su Streamlit Community Cloud il disco si azzera quando l'app si riavvia o viene
+  aggiornata: scarica sempre lo zip. Su un PC dell'ufficio (opzione B) imposta `SIM_JOBS_DIR` su una cartella di rete
+  con backup.
