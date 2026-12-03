@@ -1,18 +1,19 @@
 """Simulatore FV + BESS - interfaccia web (Streamlit), pensata anche per il telefono.
 
 Avvio locale:  streamlit run app.py
-Il codice del simulatore è in simulatore_fv_bess.py; runner.py lo esegue in un processo separato.
+Il codice del simulatore è in simulatore_fv_bess.py; runner.py lo esegue in un processo separato e indipendente dalla
+pagina: la simulazione continua anche se si chiude il browser o si blocca il telefono, e si ritrova nell'archivio.
 Ogni simulazione resta nell'archivio (cartella SIM_JOBS_DIR): nulla viene cancellato o sovrascritto dall'app.
+"Salva per ora" salva i dati inseriti come bozza (anche i file caricati), da riprendere e completare in seguito.
 """
 import glob
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
-import re
 import time
 import zipfile
 from datetime import datetime
@@ -22,16 +23,18 @@ import streamlit as st
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 JOBS = os.environ.get("SIM_JOBS_DIR", os.path.join(QUI, "archivio_simulazioni"))   # archivio: nulla viene cancellato
+BOZZE = os.path.join(JOBS, "_bozze")                     # dati salvati con "Salva per ora"
 CACHE_PVGIS = os.path.join(JOBS, "_cache", "pvgis_cache.json")
-MAX_CONFIG = 600            # tetto alle configurazioni della griglia (tempo di calcolo)
-TIMEOUT_S = 40 * 60
-os.makedirs(JOBS, exist_ok=True)
+MAX_CONFIG = 3000           # tetto alle configurazioni della griglia (la griglia completa di Cortona ne ha 1.581)
+TIMEOUT_S = 12 * 3600       # tempo massimo di una simulazione: 12 ore
+os.makedirs(BOZZE, exist_ok=True)
 
 st.set_page_config(page_title="Simulatore FV + BESS", page_icon="☀️", layout="centered")
 st.markdown("""<style>
 .block-container {padding-top: 1.2rem; padding-bottom: 3rem; max-width: 760px;}
 .stButton>button, .stDownloadButton>button {width: 100%; min-height: 3rem; font-size: 1.05rem;}
 </style>""", unsafe_allow_html=True)
+ss = st.session_state
 
 
 # ------------------------------------------------------------------ accesso con password (facoltativa)
@@ -43,10 +46,10 @@ def _password_richiesta():
 
 
 pw = _password_richiesta()
-if pw and not st.session_state.get("ok"):
+if pw and not ss.get("ok"):
     st.title("☀️ Simulatore FV + BESS")
     if st.text_input("Password", type="password") == pw:
-        st.session_state.ok = True
+        ss.ok = True
         st.rerun()
     st.stop()
 
@@ -81,20 +84,80 @@ PESI_ETICHETTE = {"capex": "Investimento basso", "autosufficienza": "Autosuffici
                   "autoconsumo": "Autoconsumo alto"}
 
 
+# ------------------------------------------------------------------ campi: chiavi, bozza, valori correnti
+# Ogni campo ha una chiave che termina con il numero "gen": "Svuota campi", la fine di una simulazione riuscita e la
+# ripresa di una bozza aumentano gen, così tutti i campi vengono ricreati (vuoti, o con i valori della bozza).
+ss.setdefault("gen", 0)
+BOZZA = ss.get("bozza") or {}           # valori della bozza ripresa
+VAL = {}                                # valori correnti dei campi (salvati da "Salva per ora")
+
+
+def k(n):
+    return f"{n}__{ss.gen}"
+
+
+def v(n, d):
+    return BOZZA.get(n, d)
+
+
+def reg(n, x):
+    VAL[n] = x
+    return x
+
+
+def _tipo(x, rif):
+    """Valore della bozza riportato al tipo del valore predefinito (int/float) per i campi numerici."""
+    try:
+        return type(rif)(x) if isinstance(rif, (int, float)) and not isinstance(rif, bool) else x
+    except (TypeError, ValueError):
+        return rif
+
+
+def nin(n, label, default, **kw):
+    return reg(n, st.number_input(label, value=_tipo(v(n, default), default), key=k(n), **kw))
+
+
+def txt(n, label, default="", area=False, **kw):
+    f = st.text_area if area else st.text_input
+    return reg(n, f(label, value=str(v(n, default) or ""), key=k(n), **kw))
+
+
+def scegli(widget, n, label, opzioni, default, **kw):
+    x = v(n, default)
+    return reg(n, widget(label, opzioni, index=opzioni.index(x if x in opzioni else default), key=k(n), **kw))
+
+
+def spunta(widget, n, label, default, **kw):
+    return reg(n, widget(label, value=bool(v(n, default)), key=k(n), **kw))
+
+
+def tabella_ed(n, default_df, float_cols=(), **kw):
+    """Tabella modificabile; nella bozza è salvata come elenco di righe."""
+    righe = v(n, None)
+    df = pd.DataFrame(righe, columns=default_df.columns) if righe is not None else default_df
+    for c in float_cols:
+        df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
+    out = st.data_editor(df, key=k(n), **kw)
+    VAL[n] = out.astype(object).where(out.notna(), None).to_dict("records")
+    return out
+
+
 def num(label, chiave, minimo=None, massimo=None, passo=None, pct=False, help=None, fmt=None, key=None):
     """Campo numerico con valore iniziale preso dal simulatore (pct: il simulatore usa frazioni, qui si scrive in %)."""
-    v = D[chiave] * (100 if pct else 1)
+    n = key or "n_" + chiave
+    v0 = D[chiave] * (100 if pct else 1)
     isint = isinstance(D[chiave], int) and not isinstance(D[chiave], bool) and not pct
-    kw = dict(label=label, value=int(v) if isint else float(v), help=help, key=key or "n_" + chiave)
+    v0 = int(v0) if isint else float(v0)
+    kw = dict(label=label, value=_tipo(v(n, v0), v0), help=help, key=k(n))
     if minimo is not None:
-        kw["min_value"] = type(kw["value"])(minimo)
+        kw["min_value"] = type(v0)(minimo)
     if massimo is not None:
-        kw["max_value"] = type(kw["value"])(massimo)
+        kw["max_value"] = type(v0)(massimo)
     if passo is not None:
-        kw["step"] = type(kw["value"])(passo)
+        kw["step"] = type(v0)(passo)
     if fmt:
         kw["format"] = fmt
-    x = st.number_input(**kw)
+    x = reg(n, st.number_input(**kw))
     return x / 100 if pct else x
 
 
@@ -102,77 +165,183 @@ def griglia_n(a, b, p):
     return len(range(int(a), int(b) + 1, int(p))) if p > 0 and b >= a else 0
 
 
+def nuova_cartella(nome, base=JOBS):
+    """Cartella AAAAMMGG_HHMMSS_nome in 'base' (mai una già esistente: niente sovrascritture)."""
+    etichetta = re.sub(r"[^\w\-]+", "_", (nome or "").strip()).strip("_")[:50]
+    radice = os.path.join(base, datetime.now().strftime("%Y%m%d_%H%M%S") + (f"_{etichetta}" if etichetta else ""))
+    d, n = radice, 1
+    while True:
+        try:
+            os.makedirs(d)
+            return d
+        except FileExistsError:
+            n += 1
+            d = f"{radice}_{n}"
+
+
+def svuota_campi():
+    """Tutti i campi tornano ai valori predefiniti (i file caricati compresi)."""
+    ss.gen += 1
+    for x in ("bozza", "bozza_nome", "conferma_svuota", "bozza_salvata"):
+        ss.pop(x, None)
+
+
+# ------------------------------------------------------------------ bozze ("Salva per ora")
+def elenco_bozze():
+    voci = []
+    for f in sorted(glob.glob(os.path.join(BOZZE, "*", "bozza.json")), reverse=True):
+        try:
+            b = json.load(open(f, encoding="utf-8"))
+            voci.append((os.path.dirname(f), f"{b.get('salvata', '')} · {b.get('nome') or 'senza nome'}"))
+        except Exception:
+            pass
+    return voci
+
+
+def carica_bozza(cartella):
+    """Riprende una bozza: i campi vengono ricreati con i suoi valori; i file salvati restano a disposizione."""
+    b = json.load(open(os.path.join(cartella, "bozza.json"), encoding="utf-8"))
+    valori = dict(b.get("valori", {}))
+    for chiave, info in (b.get("file") or {}).items():
+        p = os.path.join(cartella, info["file"])
+        if os.path.exists(p):
+            valori[chiave] = dict(nome=info["nome"], path=p)
+    ss.gen += 1
+    ss.bozza, ss.bozza_nome = valori, b.get("nome") or os.path.basename(cartella)
+    ss.pop("conferma_svuota", None)
+
+
+def zip_bozza(cartella):
+    z = os.path.join(cartella, "bozza.zip")
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in os.listdir(cartella):
+            if f != "bozza.zip":
+                zf.write(os.path.join(cartella, f), f)
+    return z
+
+
+def importa_bozza(caricato):
+    """Bozza scaricata in precedenza (.zip): la estrae in una nuova cartella di bozze e la riprende."""
+    with zipfile.ZipFile(caricato) as zf:
+        nomi = [n for n in zf.namelist() if "/" not in n and "\\" not in n and not n.startswith(".")]
+        if "bozza.json" not in nomi:
+            raise ValueError("il file non contiene una bozza del simulatore (manca bozza.json)")
+        d = nuova_cartella("importata", BOZZE)
+        for n in nomi:
+            with zf.open(n) as src, open(os.path.join(d, n), "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    carica_bozza(d)
+
+
 # ------------------------------------------------------------------ interfaccia
 st.title("☀️ Simulatore FV + BESS")
-st.caption("Valutazione tecnico-economica a 20 anni, passo di 15 minuti. Compila i dati, premi **Avvia** e scarica la relazione.")
+st.caption("Valutazione tecnico-economica a 20 anni, passo di 15 minuti. Compila i dati, premi **Avvia** e scarica la "
+           "relazione. Se ti manca un dato, premi **Salva per ora** e riprendi la bozza quando ce l'hai.")
 
-if "job" in st.session_state and not os.path.isdir(st.session_state.job):
-    del st.session_state["job"]
+if "job" in ss and not os.path.isdir(ss.job):
+    del ss["job"]
 
-ris_box = st.container()      # i risultati compaiono qui, in cima alla pagina (comodo da telefono)
+ris_box = st.container()      # i risultati e la simulazione in corso compaiono qui, in cima alla pagina
+
+voci_bozze = elenco_bozze()
+with st.expander(f"📝 Bozze salvate ({len(voci_bozze)})"):
+    st.caption("Dati salvati con «Salva per ora», compresi i file caricati. Sul servizio gratuito Streamlit Cloud il disco "
+               "si azzera quando l'app si riavvia: per sicurezza scarica la bozza (zip) e, se serve, ricaricala qui sotto.")
+    if voci_bozze:
+        b_sel = st.selectbox("Bozza", [x[0] for x in voci_bozze], format_func=dict(voci_bozze).get, key="bozza_sel")
+        c1, c2 = st.columns(2)
+        if c1.button("↩️ Riprendi questa bozza", width="stretch"):
+            carica_bozza(b_sel)
+            st.rerun()
+        c2.download_button("⬇️ Scarica la bozza (zip)", open(zip_bozza(b_sel), "rb").read(),
+                           file_name=os.path.basename(b_sel) + "_bozza.zip", key="bozza_dl", width="stretch")
+    zb = st.file_uploader("Ricarica una bozza scaricata (.zip)", type=["zip"], key=f"bozza_up__{ss.gen}")
+    if zb is not None and st.button("↩️ Riprendi la bozza caricata", width="stretch"):
+        try:
+            importa_bozza(zb)
+            st.rerun()
+        except (ValueError, zipfile.BadZipFile) as e:
+            st.error(f"Bozza non valida: {e}.")
+if ss.get("bozza_nome"):
+    st.info(f"📝 Stai completando la bozza «{ss.bozza_nome}».")
 
 P = {}      # parametri da passare al simulatore
 with st.container(border=True):
     st.subheader("1 · Commessa")
-    committente = st.text_input("Committente", value="", placeholder="es. Rossi S.r.l.")
+    committente = txt("committente", "Committente", "", placeholder="es. Rossi S.r.l.")
     P["COMMITTENTE"] = committente
-    P["INDIRIZZO"] = st.text_input("Indirizzo del sito", value=D["INDIRIZZO"],
-                                   help="Serve per trovare le coordinate (se LAT/LON sono vuote) e compare in relazione.")
+    P["INDIRIZZO"] = txt("indirizzo", "Indirizzo del sito", D["INDIRIZZO"],
+                         help="Serve per trovare le coordinate (se LAT/LON sono vuote) e compare in relazione.")
     c1, c2 = st.columns(2)
-    lat_t = c1.text_input("Latitudine (facoltativa)", value="", placeholder="43.2901",
-                          help="Gradi decimali. Se la lasci vuota (con la longitudine) si cerca l'indirizzo.")
-    lon_t = c2.text_input("Longitudine (facoltativa)", value="", placeholder="11.9712")
-    P["ZONA_MERCATO"] = st.selectbox("Zona di mercato", ZONE, index=ZONE.index(D["ZONA_MERCATO"]),
-                                     help="Prezzo di vendita zonale. Toscana = CNOR.")
-    P["CONFIGURAZIONE"] = st.radio("Tipo di impianto", ["distanza", "sito"], horizontal=True,
-                                   format_func=lambda x: {"distanza": "Autoconsumo a distanza",
-                                                          "sito": "Autoconsumo in sito"}[x],
-                                   index=["distanza", "sito"].index(D["CONFIGURAZIONE"]))
+    with c1:
+        lat_t = txt("lat", "Latitudine (facoltativa)", "", placeholder="43.2901",
+                    help="Gradi decimali. Se la lasci vuota (con la longitudine) si cerca l'indirizzo.")
+    with c2:
+        lon_t = txt("lon", "Longitudine (facoltativa)", "", placeholder="11.9712")
+    P["ZONA_MERCATO"] = scegli(st.selectbox, "zona", "Zona di mercato", ZONE, D["ZONA_MERCATO"],
+                               help="Prezzo di vendita zonale. Toscana = CNOR.")
+    P["CONFIGURAZIONE"] = scegli(st.radio, "configurazione", "Tipo di impianto", ["distanza", "sito"], D["CONFIGURAZIONE"],
+                                 horizontal=True, format_func=lambda x: {"distanza": "Autoconsumo a distanza",
+                                                                        "sito": "Autoconsumo in sito"}[x])
+
+
+def file_caricato(n, label, tipi, **kw):
+    """Caricamento di un file; se è vuoto e la bozza ripresa ne ha uno, si usa quello. Ritorna (oggetto, percorso)."""
+    f = st.file_uploader(label, type=tipi, key=k(n), **kw)
+    da_bozza = BOZZA.get(n) if f is None else None
+    if da_bozza and os.path.exists(da_bozza["path"]):
+        st.caption(f"📎 Uso il file della bozza: **{da_bozza['nome']}** (caricane un altro per sostituirlo).")
+        return None, da_bozza
+    return f, None
+
 
 with st.container(border=True):
     st.subheader("2 · Consumi e prezzi")
-    f_cons = st.file_uploader("File dei consumi quartorari (xlsx o csv)", type=["xlsx", "xls", "csv"],
-                              help="Il file del cliente, con i POD sommati dal programma.")
+    f_cons, cons_bozza = file_caricato("_file_consumi", "File dei consumi quartorari (xlsx o csv)", ["xlsx", "xls", "csv"],
+                                       help="Il file del cliente, con i POD sommati dal programma.")
     usa_esempio = False
-    if f_cons is None:
-        usa_esempio = st.checkbox("Usa il file di esempio (Collesalvetti)", value=True)
-    P["UNITA_CONSUMI"] = st.radio("Unità del file consumi", ["kWh", "kW"], horizontal=True,
-                                  index=["kWh", "kW"].index(D["UNITA_CONSUMI"]),
-                                  help="kWh = energia per quarto d'ora; kW = potenza media.")
-    f_prezzi = st.file_uploader("File prezzi GME (facoltativo)", type=["xlsx"],
-                                help="Se non lo carichi si usa quello del 2025 incluso nell'applicazione.")
+    if f_cons is None and cons_bozza is None:
+        usa_esempio = spunta(st.checkbox, "usa_esempio", "Usa il file di esempio (Collesalvetti)", True)
+    P["UNITA_CONSUMI"] = scegli(st.radio, "unita", "Unità del file consumi", ["kWh", "kW"], D["UNITA_CONSUMI"],
+                                horizontal=True, help="kWh = energia per quarto d'ora; kW = potenza media.")
+    f_prezzi, prezzi_bozza = file_caricato("_file_prezzi", "File prezzi GME (facoltativo)", ["xlsx"],
+                                           help="Se non lo carichi si usa quello del 2025 incluso nell'applicazione.")
 
 with st.container(border=True):
     st.subheader("3 · Fotovoltaico")
     c1, c2, c3 = st.columns(3)
-    fv_min = c1.number_input("FV min [kWp]", value=float(D["FV_MIN_KWP"]), min_value=1.0, step=5.0)
-    fv_max = c2.number_input("FV max [kWp]", value=float(D["FV_MAX_KWP"]), min_value=1.0, step=5.0)
-    fv_passo = c3.number_input("Passo [kWp]", value=float(D["FV_PASSO_KWP"]), min_value=1.0, step=5.0)
+    with c1:
+        fv_min = nin("fv_min", "FV min [kWp]", float(D["FV_MIN_KWP"]), min_value=1.0, step=5.0)
+    with c2:
+        fv_max = nin("fv_max", "FV max [kWp]", float(D["FV_MAX_KWP"]), min_value=1.0, step=5.0)
+    with c3:
+        fv_passo = nin("fv_passo", "Passo [kWp]", float(D["FV_PASSO_KWP"]), min_value=1.0, step=5.0)
     P["FV_MIN_KWP"], P["FV_MAX_KWP"], P["FV_PASSO_KWP"] = fv_min, fv_max, fv_passo
     st.markdown("**Falde** (inclinazione e orientamento; azimut 0 = sud, −90 = est, +90 = ovest)")
-    falde_df = st.data_editor(
-        pd.DataFrame([dict(nome=f["nome"], quota=f["quota"], inclinazione=f["inclinazione"], azimut=f["azimut"])
-                      for f in D["FALDE"]]),
-        num_rows="dynamic", width="stretch", hide_index=True, key="falde")
-    P["MONTAGGIO"] = st.radio("Montaggio", ["free", "building"], horizontal=True,
-                              format_func=lambda x: "A terra / pensilina" if x == "free" else "Integrato",
-                              index=["free", "building"].index(D["MONTAGGIO"]))
+    falde_df = tabella_ed("falde", pd.DataFrame([dict(nome=f["nome"], quota=f["quota"], inclinazione=f["inclinazione"],
+                                                      azimut=f["azimut"]) for f in D["FALDE"]]),
+                          float_cols=("quota", "inclinazione", "azimut"), num_rows="dynamic", width="stretch",
+                          hide_index=True)
+    P["MONTAGGIO"] = scegli(st.radio, "montaggio", "Montaggio", ["free", "building"], D["MONTAGGIO"], horizontal=True,
+                            format_func=lambda x: "A terra / pensilina" if x == "free" else "Integrato")
 
 with st.container(border=True):
     st.subheader("4 · Accumulo (BESS)")
-    con_bess = st.toggle("Includi l'accumulo", value=bool(D["CON_BESS"]))
+    con_bess = spunta(st.toggle, "con_bess", "Includi l'accumulo", bool(D["CON_BESS"]))
     acc = "AC"
     if con_bess:
-        acc = st.radio("Accoppiamento", ["AC", "DC"], horizontal=True, index=["AC", "DC"].index(D["ACCOPPIAMENTO_BESS"]),
-                       help="AC: convertitore dedicato, a valle degli inverter. DC: inverter ibrido.")
+        acc = scegli(st.radio, "acc", "Accoppiamento", ["AC", "DC"], D["ACCOPPIAMENTO_BESS"] or "AC", horizontal=True,
+                     help="AC: convertitore dedicato, a valle degli inverter. DC: inverter ibrido.")
         c1, c2, c3 = st.columns(3)
-        b_min = c1.number_input("BESS min [kWh]", value=float(D["BESS_MIN_KWH"]), min_value=1.0, step=25.0)
-        b_max = c2.number_input("BESS max [kWh]", value=float(D["BESS_MAX_KWH"]), min_value=1.0, step=25.0)
-        b_passo = c3.number_input("Passo [kWh]", value=float(D["BESS_PASSO_KWH"]), min_value=1.0, step=25.0)
+        with c1:
+            b_min = nin("b_min", "BESS min [kWh]", float(D["BESS_MIN_KWH"]), min_value=1.0, step=25.0)
+        with c2:
+            b_max = nin("b_max", "BESS max [kWh]", float(D["BESS_MAX_KWH"]), min_value=1.0, step=25.0)
+        with c3:
+            b_passo = nin("b_passo", "Passo [kWh]", float(D["BESS_PASSO_KWH"]), min_value=1.0, step=25.0)
         P["BESS_MIN_KWH"], P["BESS_MAX_KWH"], P["BESS_PASSO_KWH"] = b_min, b_max, b_passo
-        arb = st.checkbox("Arbitraggio sui prezzi (carica dalla rete quando costa poco)", value=False,
-                          disabled=(acc != "AC"),
-                          help="Disponibile solo con accumulo in AC. L'energia comprata non riceve il premio.")
+        arb = spunta(st.checkbox, "arb", "Arbitraggio sui prezzi (carica dalla rete quando costa poco)", False,
+                     disabled=(acc != "AC"), help="Disponibile solo con accumulo in AC. L'energia comprata non riceve il premio.")
         P["ARBITRAGGIO"] = bool(arb and acc == "AC")
         if P["ARBITRAGGIO"]:
             P["SPREAD_MINIMO_EUR_MWH"] = num("Margine minimo [€/MWh]", "SPREAD_MINIMO_EUR_MWH", 0, 500, 5)
@@ -180,8 +349,8 @@ with st.container(border=True):
                                                   "ARBITRAGGIO_QUOTA_CAPACITA", 0, 100, 5, pct=True)
         if acc == "DC":
             P["RAPPORTO_AC_DC"] = num("Potenza inverter / potenza moduli", "RAPPORTO_AC_DC") if D["RAPPORTO_AC_DC"] else \
-                st.number_input("Potenza inverter / potenza moduli (0 = non limitata)", value=0.0, min_value=0.0, max_value=1.5,
-                                step=0.05)
+                nin("rapporto_ac_dc", "Potenza inverter / potenza moduli (0 = non limitata)", 0.0, min_value=0.0,
+                    max_value=1.5, step=0.05)
             if not P["RAPPORTO_AC_DC"]:
                 P["RAPPORTO_AC_DC"] = None
     P["CON_BESS"] = bool(con_bess)
@@ -189,13 +358,15 @@ with st.container(border=True):
 
 with st.container(border=True):
     st.subheader("5 · Obiettivo e vincoli")
-    budget = st.number_input("Budget massimo di investimento [€] (0 = nessun limite)", value=0, min_value=0, step=10000)
+    budget = nin("budget", "Budget massimo di investimento [€] (0 = nessun limite)", 0, min_value=0, step=10000)
     P["BUDGET_CLIENTE_EUR"] = budget or None
     c1, c2 = st.columns(2)
-    P["PBP_MAX_ANNI"] = c1.number_input("Payback massimo [anni]", value=float(D["PBP_MAX_ANNI"]), min_value=1.0, step=0.5)
-    P["VAN_MINIMO_EUR"] = c2.number_input("VAN minimo [€]", value=float(D["VAN_MINIMO_EUR"]), step=10000.0)
-    P["CRITERIO_OTTIMO"] = st.selectbox("Configurazione da proporre", list(OTTIMI), format_func=OTTIMI.get,
-                                        index=list(OTTIMI).index(D["CRITERIO_OTTIMO"]))
+    with c1:
+        P["PBP_MAX_ANNI"] = nin("pbp_max", "Payback massimo [anni]", float(D["PBP_MAX_ANNI"]), min_value=1.0, step=0.5)
+    with c2:
+        P["VAN_MINIMO_EUR"] = nin("van_min", "VAN minimo [€]", float(D["VAN_MINIMO_EUR"]), step=10000.0)
+    P["CRITERIO_OTTIMO"] = scegli(st.selectbox, "criterio", "Configurazione da proporre", list(OTTIMI), D["CRITERIO_OTTIMO"],
+                                  format_func=OTTIMI.get)
     if P["CRITERIO_OTTIMO"] == "target":
         P["AUTOSUFFICIENZA_TARGET"] = num("Autosufficienza richiesta [%]", "AUTOSUFFICIENZA_TARGET", 1, 100, 1, pct=True)
     with st.expander("Pesi degli ottimi combinati"):
@@ -204,8 +375,11 @@ with st.container(border=True):
                                ("energetico", "PESI_OTTIMO_ENERGETICO")]:
             st.markdown(f"**{OTTIMI[nome_o].split(' (')[0]}**")
             cols = st.columns(len(D[chiave]))
-            P[chiave] = {m: cols[i].slider(PESI_ETICHETTE[m], 0.0, 5.0, float(w), 0.5, key=f"{chiave}_{m}")
-                         for i, (m, w) in enumerate(D[chiave].items())}
+            P[chiave] = {}
+            for i, (m, w) in enumerate(D[chiave].items()):
+                n = f"{chiave}_{m}"
+                P[chiave][m] = reg(n, cols[i].slider(PESI_ETICHETTE[m], 0.0, 5.0, float(v(n, w)), 0.5, key=k(n)))
+
 
 def _coppie(testo, nome):
     """'400+800; 390+720' -> [[400.0, 800.0], [390.0, 720.0]] (errori in 'errori_rel')."""
@@ -225,23 +399,25 @@ def _coppie(testo, nome):
 errori_rel = []
 with st.container(border=True):
     st.subheader("6 · Relazione")
-    P["NOME_SIMULAZIONE"] = st.text_input("Nome della simulazione (per ritrovarla nell'archivio)", value="",
-                                          placeholder="es. Cortona griglia completa")
+    P["NOME_SIMULAZIONE"] = txt("nome_sim", "Nome della simulazione (per ritrovarla nell'archivio)", "",
+                                placeholder="es. Cortona griglia completa")
     st.caption("La relazione presenta tutti gli ottimi, poi confronta da 2 a 4 configurazioni (A, B, C, D nell'ordine "
                "scelto) e ne analizza alcune nel dettaglio. Se due voci portano alla stessa configurazione, compare una volta.")
-    def_c = [v for v in D["RELAZIONE_CONFRONTO"] if isinstance(v, str) and v in VOCI_RELAZIONE]
-    man_def = "; ".join(f"{v[0]:g}+{v[1]:g}" for v in D["RELAZIONE_CONFRONTO"] if isinstance(v, (list, tuple)))
-    scelte = st.multiselect("Configurazioni da confrontare, per obiettivo", list(VOCI_RELAZIONE), default=def_c,
-                            format_func=VOCI_RELAZIONE.get, max_selections=4)
-    manuali = _coppie(st.text_input("Configurazioni precise da aggiungere al confronto (kWp+kWh, separate da ;)",
-                                    value=man_def, placeholder="400+800; 390+720",
-                                    help="Vengono simulate anche se sono fuori dalla griglia."), "Confronto")
+    def_c = [x for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, str) and x in VOCI_RELAZIONE]
+    man_def = "; ".join(f"{x[0]:g}+{x[1]:g}" for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, (list, tuple)))
+    scelte = reg("scelte", st.multiselect("Configurazioni da confrontare, per obiettivo", list(VOCI_RELAZIONE),
+                                          default=[x for x in v("scelte", def_c) if x in VOCI_RELAZIONE],
+                                          format_func=VOCI_RELAZIONE.get, max_selections=4, key=k("scelte")))
+    manuali = _coppie(txt("manuali", "Configurazioni precise da aggiungere al confronto (kWp+kWh, separate da ;)", man_def,
+                          placeholder="400+800; 390+720", help="Vengono simulate anche se sono fuori dalla griglia."),
+                      "Confronto")
     confronto = scelte + manuali
-    etich = [VOCI_RELAZIONE[v] if isinstance(v, str) else f"{v[0]:g} kWp + {v[1]:g} kWh" for v in confronto]
-    def_d = [i for i, v in enumerate(confronto) if (v if isinstance(v, str) else tuple(v)) in
-             [(x if isinstance(x, str) else tuple(map(float, x))) for x in D["RELAZIONE_DETTAGLIO"]]]
-    det = st.multiselect("Configurazioni da analizzare nel dettaglio", list(range(len(confronto))), default=def_d,
-                         format_func=lambda i: etich[i])
+    etich = [VOCI_RELAZIONE[x] if isinstance(x, str) else f"{x[0]:g} kWp + {x[1]:g} kWh" for x in confronto]
+    def_d = [i for i, x in enumerate(confronto) if (x if isinstance(x, str) else tuple(x)) in
+             [(y if isinstance(y, str) else tuple(map(float, y))) for y in D["RELAZIONE_DETTAGLIO"]]]
+    det = reg("det", st.multiselect("Configurazioni da analizzare nel dettaglio", list(range(len(confronto))),
+                                    default=[i for i in v("det", def_d) if isinstance(i, int) and i < len(confronto)],
+                                    format_func=lambda i: etich[i], key=k("det")))
     P["RELAZIONE_CONFRONTO"] = confronto
     P["RELAZIONE_DETTAGLIO"] = [confronto[i] for i in det]
     if not confronto:
@@ -251,17 +427,19 @@ with st.container(border=True):
     if confronto and not det:
         st.warning("Nessuna configurazione nel dettaglio: la relazione avrà solo il quadro generale e il confronto.")
     c1, c2 = st.columns(2)
-    des = c1.number_input("Autosufficienza desiderata dal cliente [%] (0 = nessuna)",
-                          value=float((D["AUTOSUFFICIENZA_DESIDERATA"] or 0) * 100), min_value=0.0, max_value=100.0, step=1.0,
-                          help="Compare nella domanda dell'obiettivo e come linea nei grafici.")
+    with c1:
+        des = nin("des", "Autosufficienza desiderata dal cliente [%] (0 = nessuna)",
+                  float((D["AUTOSUFFICIENZA_DESIDERATA"] or 0) * 100), min_value=0.0, max_value=100.0, step=1.0,
+                  help="Compare nella domanda dell'obiettivo e come linea nei grafici.")
     P["AUTOSUFFICIENZA_DESIDERATA"] = des / 100 or None
-    det_bp = c2.text_input("Configurazione per business plan e foglio Dettaglio_annuale (kWp+kWh; vuoto = proposta)",
-                           value=(f"{D['CONFIGURAZIONE_DA_ANALIZZARE'][0]:g}+{D['CONFIGURAZIONE_DA_ANALIZZARE'][1]:g}"
-                                  if D["CONFIGURAZIONE_DA_ANALIZZARE"] else ""))
+    with c2:
+        det_bp = txt("det_bp", "Configurazione per business plan e foglio Dettaglio_annuale (kWp+kWh; vuoto = proposta)",
+                     f"{D['CONFIGURAZIONE_DA_ANALIZZARE'][0]:g}+{D['CONFIGURAZIONE_DA_ANALIZZARE'][1]:g}"
+                     if D["CONFIGURAZIONE_DA_ANALIZZARE"] else "")
     bp = _coppie(det_bp, "Business plan")
     P["CONFIGURAZIONE_DA_ANALIZZARE"] = bp[0] if bp else None
-    P["MOTIVO_AUMENTO_CONSUMI"] = st.text_area("Motivo dell'aumento dei consumi (frase della relazione; vuoto = nessuno)",
-                                               value=D["MOTIVO_AUMENTO_CONSUMI"], height=80)
+    P["MOTIVO_AUMENTO_CONSUMI"] = txt("motivo", "Motivo dell'aumento dei consumi (frase della relazione; vuoto = nessuno)",
+                                      D["MOTIVO_AUMENTO_CONSUMI"], area=True, height=80)
 
 with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria)"):
     t1, t2, t3, t4 = st.tabs(["Consumi e tempi", "Prezzi", "Costi", "Batteria e FV"])
@@ -269,9 +447,9 @@ with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria
         P["ANNO_INIZIO"] = num("Primo anno di esercizio", "ANNO_INIZIO", 2025, 2060, 1, fmt="%d")
         P["VITA_UTILE"] = num("Anni simulati", "VITA_UTILE", 1, 30, 1, fmt="%d")
         P["TASSO_ATTUALIZZAZIONE"] = num("Tasso di attualizzazione [%]", "TASSO_ATTUALIZZAZIONE", 0, 30, 0.5, pct=True)
-        P["MODALITA_CRESCITA_CONSUMI"] = st.selectbox("Crescita dei consumi", ["costante", "lineare", "scalini"],
-                                                      index=["costante", "lineare", "scalini"].index(D["MODALITA_CRESCITA_CONSUMI"]),
-                                                      help="costante: +x% fisso; lineare: +x% per ogni anno; scalini: vedi simulatore.")
+        P["MODALITA_CRESCITA_CONSUMI"] = scegli(st.selectbox, "crescita", "Crescita dei consumi",
+                                                ["costante", "lineare", "scalini"], D["MODALITA_CRESCITA_CONSUMI"],
+                                                help="costante: +x% fisso; lineare: +x% per ogni anno; scalini: vedi simulatore.")
         P["AUMENTO_CONSUMI"] = num("Aumento costante dei consumi [%]", "AUMENTO_CONSUMI", -50, 200, 1, pct=True)
         P["CRESCITA_CONSUMI"] = num("Crescita lineare annua [%]", "CRESCITA_CONSUMI", -10, 20, 0.5, pct=True)
         P["SEED"] = num("Seme casuale", "SEED", 0, 999999, 1, fmt="%d")
@@ -280,28 +458,28 @@ with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria
         P["VARIAZIONE_PREZZO_VENDITA"] = num("Variazione annua prezzo di vendita [%]", "VARIAZIONE_PREZZO_VENDITA", -10, 20, 0.5, pct=True)
         P["INCENTIVO_AUTOCONSUMO_EUR_KWH"] = num("Premio sull'energia condivisa [€/kWh]", "INCENTIVO_AUTOCONSUMO_EUR_KWH", 0, 1, 0.005, fmt="%.3f")
         P["QUOTA_PREMIO_PRODUTTORE"] = num("Quota del premio al produttore [% energia immessa]", "QUOTA_PREMIO_PRODUTTORE", 0, 100, 5, pct=True)
-        pm = st.number_input("Prezzo medio anno 1 [€/MWh] (0 = dal file GME)", value=0.0, min_value=0.0, step=5.0)
+        pm = nin("prezzo_medio", "Prezzo medio anno 1 [€/MWh] (0 = dal file GME)", 0.0, min_value=0.0, step=5.0)
         P["PREZZO_MEDIO_ANNO1_EUR_MWH"] = pm or None
         st.markdown("**Componenti del prezzo di acquisto**")
-        P["COMPONENTI_ACQUISTO"] = {k: st.number_input(k.replace("_", " "), value=float(v), step=0.001, format="%.5f",
-                                                       key="comp_" + k) for k, v in D["COMPONENTI_ACQUISTO"].items()}
+        P["COMPONENTI_ACQUISTO"] = {c: nin("comp_" + c, c.replace("_", " "), float(x), step=0.001, format="%.5f")
+                                    for c, x in D["COMPONENTI_ACQUISTO"].items()}
     with t3:
         st.markdown("**Costo del fotovoltaico** (chiavi in mano, interpolato sulla taglia)")
-        curva_fv = st.data_editor(pd.DataFrame(D["CAPEX_FV_CURVA"], columns=["kWp", "€/kWp"], dtype=float),
-                                  num_rows="dynamic", hide_index=True, width="stretch", key="curva_fv")
+        curva_fv = tabella_ed("curva_fv", pd.DataFrame(D["CAPEX_FV_CURVA"], columns=["kWp", "€/kWp"], dtype=float),
+                              float_cols=("kWp", "€/kWp"), num_rows="dynamic", hide_index=True, width="stretch")
         P["CAPEX_FV_FISSO"] = num("Costi fissi FV [€]", "CAPEX_FV_FISSO", 0, None, 1000)
         st.markdown("**Costo dell'accumulo in AC** (€/kWh, interpolato sulla capacità)")
-        curva_ac = st.data_editor(pd.DataFrame(D["CAPEX_BESS_CURVA_AC"], columns=["kWh", "€/kWh"], dtype=float),
-                                  num_rows="dynamic", hide_index=True, width="stretch", key="curva_ac")
+        curva_ac = tabella_ed("curva_ac", pd.DataFrame(D["CAPEX_BESS_CURVA_AC"], columns=["kWh", "€/kWh"], dtype=float),
+                              float_cols=("kWh", "€/kWh"), num_rows="dynamic", hide_index=True, width="stretch")
         st.markdown("**Costo dell'accumulo in DC** (€/kWh, interpolato sulla capacità) - da compilare per usare il DC")
-        curva_dc = st.data_editor(pd.DataFrame(D["CAPEX_BESS_CURVA_DC"], columns=["kWh", "€/kWh"], dtype=float),
-                                  num_rows="dynamic", hide_index=True, width="stretch", key="curva_dc")
+        curva_dc = tabella_ed("curva_dc", pd.DataFrame(D["CAPEX_BESS_CURVA_DC"], columns=["kWh", "€/kWh"], dtype=float),
+                              float_cols=("kWh", "€/kWh"), num_rows="dynamic", hide_index=True, width="stretch")
         P["CAPEX_BESS_FISSO"] = num("Costi fissi accumulo [€]", "CAPEX_BESS_FISSO", 0, None, 1000)
         P["OPEX_FV_EUR_KWP_ANNO"] = num("Manutenzione FV [€/kWp/anno]", "OPEX_FV_EUR_KWP_ANNO", 0, None, 1)
         P["OPEX_BESS_PCT_CAPEX"] = num("Manutenzione accumulo [% CAPEX/anno]", "OPEX_BESS_PCT_CAPEX", 0, 20, 0.1, pct=True)
         P["INFLAZIONE_OPEX"] = num("Inflazione costi di esercizio [%]", "INFLAZIONE_OPEX", 0, 20, 0.5, pct=True)
         P["SOSTITUZIONE_INVERTER_PCT_CAPEX"] = num("Sostituzione inverter [% CAPEX FV]", "SOSTITUZIONE_INVERTER_PCT_CAPEX", 0, 100, 1, pct=True)
-        an_inv = st.number_input("Anno di sostituzione dell'inverter dall'avvio (0 = mai)", value=0, min_value=0, max_value=30)
+        an_inv = nin("anno_inverter", "Anno di sostituzione dell'inverter dall'avvio (0 = mai)", 0, min_value=0, max_value=30)
         P["ANNO_SOSTITUZIONE_INVERTER"] = an_inv or None
         P["COSTO_SOSTITUZIONE_BESS_EUR_KWH"] = num("Sostituzione accumulo [€/kWh]", "COSTO_SOSTITUZIONE_BESS_EUR_KWH", 0, None, 10)
         P["CALO_PREZZO_BESS_ANNUO"] = num("Calo annuo costo accumulo [%]", "CALO_PREZZO_BESS_ANNUO", 0, 20, 0.5, pct=True)
@@ -309,18 +487,20 @@ with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria
         P["PERDITE_SISTEMA_PCT"] = num("Perdite di sistema FV [%]", "PERDITE_SISTEMA_PCT", 0, 50, 0.5)
         P["DEGRADO_FV_PRIMO_ANNO"] = num("Degrado FV primo anno [%]", "DEGRADO_FV_PRIMO_ANNO", 0, 10, 0.1, pct=True)
         P["DEGRADO_FV_ANNUO"] = num("Degrado FV annuo [%]", "DEGRADO_FV_ANNUO", 0, 5, 0.05, pct=True)
-        lim = st.number_input("Limite di immissione [kW] (0 = nessuno)", value=0.0, min_value=0.0, step=10.0)
+        lim = nin("limite_imm", "Limite di immissione [kW] (0 = nessuno)", 0.0, min_value=0.0, step=10.0)
         P["LIMITE_IMMISSIONE_KW"] = lim or None
         P["SOC_MIN"] = num("Stato di carica minimo [%]", "SOC_MIN", 0, 50, 1, pct=True)
         P["SOC_MAX"] = num("Stato di carica massimo [%]", "SOC_MAX", 50, 100, 1, pct=True)
         P["C_RATE"] = num("C-rate (potenza = capacità × C-rate)", "C_RATE", 0.1, 4, 0.1)
         P["RENDIMENTO_ROUND_TRIP"] = num("Rendimento round trip [%]", "RENDIMENTO_ROUND_TRIP", 50, 100, 1, pct=True)
-        P["GENERA_BUSINESS_PLAN"] = st.checkbox("Genera anche il business plan", value=True)
-        mask = st.file_uploader("Mascherina Erre Energie (.docx, facoltativa)", type=["docx"],
-                                help="Prima pagina da usare come copertina della relazione.")
+        P["GENERA_BUSINESS_PLAN"] = spunta(st.checkbox, "genera_bp", "Genera anche il business plan", True)
+        mask, mask_bozza = file_caricato("_file_mascherina", "Mascherina Erre Energie (.docx, facoltativa)", ["docx"],
+                                         help="Prima pagina da usare come copertina della relazione.")
 
 # ------------------------------------------------------------------ controlli prima dell'avvio
 errori, avvisi = [], []
+
+
 def _coord(t, nome):
     t = t.strip().replace(",", ".")
     if not t:
@@ -340,15 +520,17 @@ if (lat is None) != (lon is None):
     errori.append("Indica sia la latitudine sia la longitudine, oppure nessuna delle due.")
 if lat is None and not P["INDIRIZZO"].strip():
     errori.append("Serve l'indirizzo oppure le coordinate.")
-if f_cons is None and not usa_esempio:
+if f_cons is None and cons_bozza is None and not usa_esempio:
     errori.append("Carica il file dei consumi (o spunta il file di esempio).")
 fv_n = griglia_n(fv_min, fv_max, fv_passo)
 b_n = griglia_n(P.get("BESS_MIN_KWH", 0), P.get("BESS_MAX_KWH", 0), P.get("BESS_PASSO_KWH", 1)) if con_bess else 1
 if fv_n == 0 or b_n == 0:
     errori.append("Gli intervalli FV/BESS non sono validi (il massimo deve essere almeno il minimo).")
-falde = [dict(nome=str(r["nome"] or f"Falda {i + 1}"), quota=float(r["quota"]), inclinazione=float(r["inclinazione"]),
-              azimut=float(r["azimut"])) for i, r in falde_df.dropna(subset=["quota", "inclinazione", "azimut"]).iterrows()
-         if float(r["quota"]) > 0]
+falde = []
+for i, r in falde_df.dropna(subset=["quota", "inclinazione", "azimut"]).iterrows():
+    if float(r["quota"]) > 0:
+        falde.append(dict(nome=str(r["nome"] or f"Falda {i + 1}"), quota=float(r["quota"]),
+                          inclinazione=float(r["inclinazione"]), azimut=float(r["azimut"])))
 if not falde:
     errori.append("Inserisci almeno una falda con quota > 0.")
 P["FALDE"] = falde
@@ -377,26 +559,51 @@ n_conf = fv_n * b_n
 if n_conf > MAX_CONFIG:
     errori.append(f"{n_conf} configurazioni sono troppe (massimo {MAX_CONFIG}): allarga il passo o restringi gli intervalli.")
 st.caption(f"Griglia: {fv_n} × {b_n} = **{n_conf} configurazioni** · tempo stimato circa {max(1, round(n_conf * 0.5 / 60 + 0.5))} min "
-           "(oltre al primo scaricamento dei dati PVGIS).")
+           "(oltre al primo scaricamento dei dati PVGIS). La simulazione continua anche se chiudi la pagina.")
 for m in avvisi:
     st.warning(m)
 for m in errori:
     st.error(m)
 
 
-# ------------------------------------------------------------------ esecuzione
-def nuova_cartella(nome):
-    """Cartella del lancio nell'archivio: AAAAMMGG_HHMMSS_nome (mai una già esistente: niente sovrascritture)."""
-    etichetta = re.sub(r"[^\w\-]+", "_", nome.strip()).strip("_")[:50]
-    base = os.path.join(JOBS, datetime.now().strftime("%Y%m%d_%H%M%S") + (f"_{etichetta}" if etichetta else ""))
-    d, n = base, 1
-    while True:
-        try:
-            os.makedirs(d)
-            return d
-        except FileExistsError:
-            n += 1
-            d = f"{base}_{n}"
+# ------------------------------------------------------------------ archivio e simulazioni in corso
+def leggi_json(p):
+    try:
+        return json.load(open(p, encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def scrivi_json(p, d):
+    json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+
+
+def vivo(pid):
+    """Il processo della simulazione è ancora attivo (non terminato e non 'zombie')?"""
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    try:
+        return open(f"/proc/{int(pid)}/stat").read().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+def aggiorna_stato(job):
+    """Stato di una simulazione: 'in corso', 'ok', 'errore' o 'interrotta' (aggiorna meta.json quando è finita)."""
+    meta = leggi_json(os.path.join(job, "meta.json"))
+    stato = meta.get("stato")
+    if stato == "in corso":
+        esito = leggi_json(os.path.join(job, "esito.json"))
+        if esito:
+            meta.update(stato="ok" if esito.get("codice") == 0 else "errore", fine=esito.get("fine"),
+                        codice=esito.get("codice"))
+            scrivi_json(os.path.join(job, "meta.json"), meta)
+        elif not vivo(meta.get("pid")):       # server riavviato o processo terminato senza esito
+            meta.update(stato="interrotta")
+            scrivi_json(os.path.join(job, "meta.json"), meta)
+    return meta.get("stato") or "interrotta", meta
 
 
 def archivio():
@@ -405,22 +612,20 @@ def archivio():
     for d in sorted(glob.glob(os.path.join(JOBS, "*")), reverse=True):
         if not os.path.isfile(os.path.join(d, "params.json")):
             continue
-        meta = {}
-        try:
-            meta = json.load(open(os.path.join(d, "meta.json"), encoding="utf-8"))
-        except Exception:
-            pass
-        stato = {"ok": "completata", "errore": "non riuscita"}.get(meta.get("stato"), "interrotta")
-        voci.append((d, f"{os.path.basename(d)} · {meta.get('sito', '')} · {stato}"))
+        stato, meta = aggiorna_stato(d)
+        nome = {"ok": "completata", "errore": "non riuscita", "in corso": "IN CORSO"}.get(stato, "interrotta")
+        voci.append((d, f"{os.path.basename(d)} · {meta.get('sito', '')} · {nome}"))
     return voci
 
 
 def converti_pdf(cartella):
-    """Converte i .docx in PDF con LibreOffice; restituisce l'elenco dei PDF (vuoto se LibreOffice manca)."""
+    """Converte i .docx in PDF con LibreOffice; restituisce l'elenco dei PDF (None se LibreOffice manca)."""
     exe = shutil.which("soffice") or shutil.which("libreoffice")
     if not exe:
         return None
     for d in glob.glob(os.path.join(cartella, "*.docx")):
+        if os.path.exists(d[:-5] + ".pdf"):
+            continue
         try:
             subprocess.run([exe, "--headless", "--convert-to", "pdf", "--outdir", cartella, d],
                            capture_output=True, timeout=240, env={**os.environ, "HOME": cartella})
@@ -429,60 +634,81 @@ def converti_pdf(cartella):
     return glob.glob(os.path.join(cartella, "*.pdf"))
 
 
-if st.button("▶️ Avvia la simulazione", type="primary", disabled=bool(errori), width="stretch"):
-    job = nuova_cartella(P.get("NOME_SIMULAZIONE") or committente or "")
-    if f_cons is not None:
-        cons_path = os.path.join(job, "consumi" + os.path.splitext(f_cons.name)[1].lower())
-        open(cons_path, "wb").write(f_cons.getbuffer())
-    else:
-        cons_path = os.path.join(QUI, "dati", "esempio_consumi.xlsx")
-    if f_prezzi is not None:
-        prezzi_path = os.path.join(job, "prezzi.xlsx")
-        open(prezzi_path, "wb").write(f_prezzi.getbuffer())
-    else:
-        prezzi_path = os.path.join(QUI, "dati", "Anno_2025_12_15.xlsx")
-    P["FILE_CONSUMI"], P["FILE_PREZZI"] = cons_path, prezzi_path
-    if mask is not None:
-        P["FILE_MASCHERINA"] = os.path.join(job, "mascherina.docx")
-        open(P["FILE_MASCHERINA"], "wb").write(mask.getbuffer())
-    json.dump(dict(parametri=P, cache_pvgis=CACHE_PVGIS), open(os.path.join(job, "params.json"), "w", encoding="utf-8"),
-              ensure_ascii=False, indent=1, default=str)
+def coda_log(job, n=25):
+    p = os.path.join(job, "log.txt")
+    if not os.path.exists(p):
+        return ""
+    return "\n".join(open(p, encoding="utf-8", errors="replace").read().splitlines()[-n:])
 
-    log_box = st.empty()
-    righe = []
-    t0 = time.time()
-    with st.status("Simulazione in corso… non chiudere la pagina", expanded=True) as stato:
-        proc = subprocess.Popen([sys.executable, "-u", os.path.join(QUI, "runner.py"), job], stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                env={**os.environ, "MPLBACKEND": "Agg", "PYTHONIOENCODING": "utf-8"})
-        for riga in proc.stdout:
-            righe.append(riga.rstrip())
-            log_box.code("\n".join(righe[-25:]), language=None)
-            if time.time() - t0 > TIMEOUT_S:
-                proc.kill()
-                righe.append("TEMPO MASSIMO SUPERATO: simulazione interrotta.")
-                break
-        codice = proc.wait()
-        open(os.path.join(job, "log.txt"), "w", encoding="utf-8").write("\n".join(righe))
-        json.dump(dict(stato="ok" if codice == 0 else "errore", sito=P.get("INDIRIZZO", ""), nome=P.get("NOME_SIMULAZIONE", ""),
-                       data=datetime.now().strftime("%d/%m/%Y %H:%M")),
-                  open(os.path.join(job, "meta.json"), "w", encoding="utf-8"), ensure_ascii=False)
-        if codice == 0:
-            stato.update(label="Simulazione completata: preparo i PDF…", state="running")
-            pdfs = converti_pdf(os.path.join(job, "output"))
-            stato.update(label=f"Fatto in {time.time() - t0:.0f} s", state="complete", expanded=False)
-            st.session_state.job = job
-            st.session_state.pdf_ok = pdfs is not None
-        else:
-            stato.update(label="Simulazione non riuscita", state="error", expanded=True)
-            st.session_state.pop("job", None)       # la cartella resta nell'archivio (log compreso)
-            # messaggio leggibile: le righe "STOP"/errore in fondo al log
-            msg = [r for r in righe if r.strip()][-6:]
-            st.error("La simulazione si è fermata:\n\n" + "\n".join(msg))
-    log_box.empty()
-    if codice == 0:
-        st.session_state.scroll_su = True
+
+def salva_file(caricato, da_bozza, cartella, nome_base):
+    """Copia nel 'cartella' il file caricato (o quello della bozza); ritorna (percorso, nome originale) o (None, None)."""
+    if caricato is not None:
+        p = os.path.join(cartella, nome_base + os.path.splitext(caricato.name)[1].lower())
+        open(p, "wb").write(caricato.getbuffer())
+        return p, caricato.name
+    if da_bozza:
+        p = os.path.join(cartella, nome_base + os.path.splitext(da_bozza["path"])[1].lower())
+        shutil.copy(da_bozza["path"], p)
+        return p, da_bozza["nome"]
+    return None, None
+
+
+# ------------------------------------------------------------------ pulsanti
+avvia = st.button("▶️ Avvia la simulazione", type="primary", disabled=bool(errori), width="stretch")
+c1, c2 = st.columns(2)
+salva = c1.button("💾 Salva per ora", width="stretch", help="Salva i dati inseriti (anche incompleti) per riprenderli dopo.")
+if c2.button("🧹 Svuota campi", width="stretch"):
+    ss.conferma_svuota = True
+if ss.get("conferma_svuota"):
+    st.warning("Svuotare tutti i campi? I dati non salvati andranno persi.")
+    c1, c2 = st.columns(2)
+    if c1.button("Sì, svuota", width="stretch"):
+        svuota_campi()
         st.rerun()
+    if c2.button("Annulla", width="stretch"):
+        ss.pop("conferma_svuota", None)
+        st.rerun()
+
+if salva:
+    nome_b = P.get("NOME_SIMULAZIONE") or committente or "bozza"
+    d = nuova_cartella(nome_b, BOZZE)
+    files = {}
+    for n, car, bz in (("_file_consumi", f_cons, cons_bozza), ("_file_prezzi", f_prezzi, prezzi_bozza),
+                       ("_file_mascherina", mask, mask_bozza)):
+        p, nome_f = salva_file(car, bz, d, n.strip("_"))
+        if p:
+            files[n] = dict(nome=nome_f, file=os.path.basename(p))
+    scrivi_json(os.path.join(d, "bozza.json"),
+                dict(nome=nome_b, salvata=datetime.now().strftime("%d/%m/%Y %H:%M"), valori=VAL, file=files))
+    ss.bozza_salvata = d
+if ss.get("bozza_salvata") and os.path.isdir(ss.bozza_salvata):
+    st.success(f"Bozza salvata: «{os.path.basename(ss.bozza_salvata)}». La ritrovi in «Bozze salvate» in cima alla pagina.")
+    st.download_button("⬇️ Scarica anche una copia della bozza (zip)", open(zip_bozza(ss.bozza_salvata), "rb").read(),
+                       file_name=os.path.basename(ss.bozza_salvata) + "_bozza.zip", key="bozza_salvata_dl", width="stretch")
+
+if avvia:
+    job = nuova_cartella(P.get("NOME_SIMULAZIONE") or committente or "")
+    cons_path, _ = salva_file(f_cons, cons_bozza, job, "consumi")
+    P["FILE_CONSUMI"] = cons_path or os.path.join(QUI, "dati", "esempio_consumi.xlsx")
+    prezzi_path, _ = salva_file(f_prezzi, prezzi_bozza, job, "prezzi")
+    P["FILE_PREZZI"] = prezzi_path or os.path.join(QUI, "dati", "Anno_2025_12_15.xlsx")
+    mask_path, _ = salva_file(mask, mask_bozza, job, "mascherina")
+    if mask_path:
+        P["FILE_MASCHERINA"] = mask_path
+    scrivi_json(os.path.join(job, "params.json"), json.loads(json.dumps(
+        dict(parametri=P, cache_pvgis=CACHE_PVGIS, timeout_s=TIMEOUT_S), default=str)))
+    with open(os.path.join(job, "log.txt"), "w", encoding="utf-8") as log_f:
+        proc = subprocess.Popen([sys.executable, "-u", os.path.join(QUI, "runner.py"), job], stdout=log_f,
+                                stderr=subprocess.STDOUT, start_new_session=True,      # indipendente dalla pagina
+                                env={**os.environ, "MPLBACKEND": "Agg", "PYTHONIOENCODING": "utf-8"})
+    scrivi_json(os.path.join(job, "meta.json"), dict(stato="in corso", pid=proc.pid, sito=P.get("INDIRIZZO", ""),
+                                                     nome=P.get("NOME_SIMULAZIONE", ""),
+                                                     inizio=datetime.now().strftime("%d/%m/%Y %H:%M"), t0=time.time()))
+    ss.segui = job
+    for x in ("job", "zip", "bozza_salvata"):
+        ss.pop(x, None)
+    st.rerun()
 
 
 # ------------------------------------------------------------------ risultati (restano a schermo dopo ogni clic)
@@ -499,8 +725,7 @@ def leggi_ottimi(xlsx):
         if r[0] is None:
             break
         righe.append(r)
-    df = pd.DataFrame(righe, columns=intest)
-    return df
+    return pd.DataFrame(righe, columns=intest)
 
 
 def zip_tutto(cartella):
@@ -512,13 +737,14 @@ def zip_tutto(cartella):
     return z
 
 
-job = st.session_state.get("job")
+job = ss.get("job")
 if job:
   with ris_box:
       out = os.path.join(job, "output")
       st.divider()
       st.header("Risultati")
-      log = open(os.path.join(job, "log.txt"), encoding="utf-8").read() if os.path.exists(os.path.join(job, "log.txt")) else ""
+      log = open(os.path.join(job, "log.txt"), encoding="utf-8", errors="replace").read() \
+          if os.path.exists(os.path.join(job, "log.txt")) else ""
       avv = [r.strip() for r in log.splitlines() if r.strip().startswith("!")]
 
       xlsx = glob.glob(os.path.join(out, "*.xlsx"))
@@ -526,7 +752,7 @@ if job:
           try:
               df = leggi_ottimi(xlsx[0])
               prop = df[df["scelto"] == "<<"].iloc[0]
-              eur_ = lambda v: f"{v:,.0f} €".replace(",", ".")
+              eur_ = lambda x: f"{x:,.0f} €".replace(",", ".")
               st.markdown(f"#### {prop.FV_kWp:g} kWp" + (f" + {prop.BESS_kWh:g} kWh" if prop.BESS_kWh else "")
                           + f"  \n**Investimento** {eur_(prop.CAPEX)} · **Autosufficienza** {prop.autosufficienza_pct:.1%}"
                           f"  \n**Payback** {prop.PbP:.1f} anni · **VAN** {eur_(prop.VAN)}")
@@ -551,7 +777,7 @@ if job:
       st.subheader("Scarica")
       pdfs = {os.path.basename(p): p for p in glob.glob(os.path.join(out, "*.pdf"))}
       docs = {os.path.basename(p): p for p in glob.glob(os.path.join(out, "*.docx"))}
-      if not st.session_state.get("pdf_ok", True):
+      if docs and not pdfs:
           st.info("Conversione in PDF non disponibile su questo server (manca LibreOffice): scarica i file Word.")
       nomi = {"relazione_20anni_FV_BESS": "Relazione tecnico-economica", "business_plan_FV_BESS": "Business plan"}
       for base, titolo in nomi.items():
@@ -565,12 +791,12 @@ if job:
       cols = st.columns(2)
       if xlsx:
           cols[0].download_button("📊 Risultati (Excel)", open(xlsx[0], "rb").read(), file_name=os.path.basename(xlsx[0]), key="xls",
-                           width="stretch")
+                                  width="stretch")
       cols[1].download_button("🖥️ Output della console (txt)", log.encode("utf-8"), file_name="console.txt", key="log", width="stretch")
       if st.button("📦 Prepara lo zip con tutto", width="stretch"):
-          st.session_state.zip = zip_tutto(out)
-      if st.session_state.get("zip") and os.path.exists(st.session_state.zip):
-          st.download_button("⬇️ Scarica lo zip", open(st.session_state.zip, "rb").read(), file_name="risultati_FV_BESS.zip",
+          ss.zip = zip_tutto(out)
+      if ss.get("zip") and os.path.exists(ss.zip):
+          st.download_button("⬇️ Scarica lo zip", open(ss.zip, "rb").read(), file_name="risultati_FV_BESS.zip",
                              key="zipdl", width="stretch")
 
       graf = sorted(glob.glob(os.path.join(out, "grafici_20anni", "*.png")))
@@ -583,17 +809,24 @@ if job:
           st.code(log, language=None)
       st.caption(f"Questa simulazione è salvata nell'archivio come «{os.path.basename(job)}».")
       if st.button("➕ Nuova simulazione (questa resta nell'archivio)", width="stretch"):
-          for k in ("job", "zip"):
-              st.session_state.pop(k, None)
+          for x in ("job", "zip"):
+              ss.pop(x, None)
           st.rerun()
 
-      if st.session_state.pop("scroll_su", False):          # riporta la pagina in cima (comodo da telefono)
+      if ss.pop("scroll_su", False):          # riporta la pagina in cima (comodo da telefono)
           try:
               import streamlit.components.v1 as components
               components.html("<script>for (const s of ['[data-testid=stMain]','section.main','.main']) {"
                               "const e = window.parent.document.querySelector(s); if (e) e.scrollTo(0, 0);}</script>", height=0)
           except Exception:                                    # funzione tolta nelle versioni future: si rinuncia allo scorrimento
               pass
+
+
+def apri_risultati(job):
+    converti_pdf(os.path.join(job, "output"))
+    ss.job = job
+    ss.pop("zip", None)
+    ss.scroll_su = True
 
 
 # ------------------------------------------------------------------ archivio delle simulazioni (nulla viene cancellato)
@@ -603,17 +836,57 @@ with st.expander(f"🗂️ Archivio delle simulazioni ({len(voci_arch)})"):
                "Streamlit Cloud però il disco del server si azzera quando l'app viene riavviata o aggiornata: scarica "
                "sempre lo zip delle simulazioni che ti servono.")
     if voci_arch:
-        scelta = st.selectbox("Simulazione", [v[0] for v in voci_arch], format_func=dict(voci_arch).get, key="arch_sel")
+        scelta = st.selectbox("Simulazione", [x[0] for x in voci_arch], format_func=dict(voci_arch).get, key="arch_sel")
+        stato_s, _ = aggiorna_stato(scelta)
         c1, c2 = st.columns(2)
-        if c1.button("📂 Apri i risultati", width="stretch", disabled=not os.path.isdir(os.path.join(scelta, "output"))):
-            st.session_state.job = scelta
-            st.session_state.pop("zip", None)
-            st.session_state.scroll_su = True
+        if stato_s == "in corso":
+            if c1.button("⏳ Segui la simulazione in corso", width="stretch"):
+                ss.segui = scelta
+                st.rerun()
+        elif c1.button("📂 Apri i risultati", width="stretch", disabled=not os.path.isdir(os.path.join(scelta, "output"))):
+            apri_risultati(scelta)
             st.rerun()
         if c2.button("📦 Prepara lo zip", width="stretch", key="arch_zip"):
-            st.session_state.zip_arch = zip_tutto(scelta)
-        if st.session_state.get("zip_arch") and os.path.exists(st.session_state.zip_arch) \
-                and os.path.dirname(st.session_state.zip_arch) == scelta:
-            st.download_button("⬇️ Scarica lo zip", open(st.session_state.zip_arch, "rb").read(),
+            ss.zip_arch = zip_tutto(scelta)
+        if ss.get("zip_arch") and os.path.exists(ss.zip_arch) and os.path.dirname(ss.zip_arch) == scelta:
+            st.download_button("⬇️ Scarica lo zip", open(ss.zip_arch, "rb").read(),
                                file_name=os.path.basename(scelta) + ".zip", key="arch_dl", width="stretch")
 
+
+# ------------------------------------------------------------------ simulazione in corso (in fondo allo script, mostrata in cima)
+# La simulazione gira in un processo indipendente: qui la pagina si limita a seguirne il registro. Se la pagina si chiude,
+# il calcolo continua; riaprendo l'app la si ritrova nell'archivio (o in questo riquadro, con "Segui").
+in_corso = [(d, e) for d, e in voci_arch if aggiorna_stato(d)[0] == "in corso"]
+if not ss.get("segui") and in_corso:
+    with ris_box:
+        for d, e in in_corso:
+            c1, c2 = st.columns([3, 1])
+            c1.info(f"⏳ Simulazione in corso: **{os.path.basename(d)}**")
+            if c2.button("Segui", key="segui_" + os.path.basename(d), width="stretch"):
+                ss.segui = d
+                st.rerun()
+
+seg = ss.get("segui")
+if seg:
+    with ris_box:
+        meta = leggi_json(os.path.join(seg, "meta.json"))
+        with st.status(f"Simulazione «{os.path.basename(seg)}» in corso… puoi chiudere la pagina: la ritrovi "
+                       "nell'archivio.", expanded=True) as box:
+            riquadro = st.empty()
+            while aggiorna_stato(seg)[0] == "in corso":
+                riquadro.code(coda_log(seg) or "Avvio…", language=None)
+                time.sleep(2)
+            stato_f, meta = aggiorna_stato(seg)
+            riquadro.empty()
+            ss.pop("segui", None)
+            if stato_f == "ok":
+                box.update(label="Simulazione completata: preparo i PDF…", state="running")
+                apri_risultati(seg)
+                box.update(label="Simulazione completata", state="complete", expanded=False)
+                svuota_campi()                        # campi vuoti per la prossima simulazione (i dati restano nel job)
+                st.rerun()
+            else:
+                box.update(label="Simulazione non riuscita" if stato_f == "errore" else "Simulazione interrotta",
+                           state="error", expanded=True)
+                msg = [r for r in coda_log(seg, 40).splitlines() if r.strip()][-6:]
+                st.error("La simulazione si è fermata:\n\n" + "\n".join(msg))

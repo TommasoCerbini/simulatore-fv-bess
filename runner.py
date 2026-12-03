@@ -1,21 +1,28 @@
 """Esegue il simulatore in un processo separato (main() cambia variabili globali e può fermarsi con sys.exit).
 
 Uso:  python runner.py <cartella_job>
-Legge <cartella_job>/params.json: {"parametri": {NOME: valore, ...}, "cache_pvgis": "<file condiviso>"}
-Scrive i risultati in <cartella_job>/output. Codice di uscita 0 = ok, 1 = errore (messaggio su stderr).
+Legge <cartella_job>/params.json: {"parametri": {NOME: valore, ...}, "cache_pvgis": "<file condiviso>", "timeout_s": N}
+Scrive i risultati in <cartella_job>/output e, alla fine (anche in caso di errore), <cartella_job>/esito.json con il
+codice di uscita: 0 = ok, 1 = fermata dal simulatore (STOP), 2 = errore, 3 = tempo massimo superato.
+Il processo è indipendente dalla pagina web: continua anche se si chiude il browser o si blocca il telefono.
 """
 import importlib.util
 import json
 import os
 import shutil
+import signal
 import sys
+import time
 
 os.environ.setdefault("MPLBACKEND", "Agg")
 QUI = os.path.dirname(os.path.abspath(__file__))
 
 
-def main():
-    job = os.path.abspath(sys.argv[1])
+class TempoScaduto(Exception):
+    pass
+
+
+def main(job):
     cfg = json.load(open(os.path.join(job, "params.json"), encoding="utf-8"))
     os.chdir(job)
     spec = importlib.util.spec_from_file_location("simulatore", os.path.join(QUI, "simulatore_fv_bess.py"))
@@ -52,13 +59,30 @@ def main():
 
 
 if __name__ == "__main__":
+    job = os.path.abspath(sys.argv[1])
+    codice = 0
     try:
-        main()
+        t_max = json.load(open(os.path.join(job, "params.json"), encoding="utf-8")).get("timeout_s")
+        if t_max and hasattr(signal, "SIGALRM"):           # tempo massimo (Linux, cioè il server dell'app)
+            def _scaduto(*_):
+                raise TempoScaduto()
+            signal.signal(signal.SIGALRM, _scaduto)
+            signal.alarm(int(t_max))
+        main(job)
     except SystemExit as e:
         if e.code not in (None, 0):
             print(e.code if isinstance(e.code, str) else f"Uscita con codice {e.code}", file=sys.stderr)
-            sys.exit(1)
+            codice = 1
+    except TempoScaduto:
+        print("TEMPO MASSIMO SUPERATO: simulazione interrotta.", file=sys.stderr)
+        codice = 3
     except Exception:
         import traceback
         traceback.print_exc()
-        sys.exit(2)
+        codice = 2
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        with open(os.path.join(job, "esito.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(codice=codice, fine=time.strftime("%d/%m/%Y %H:%M")), f)
+    sys.exit(codice)

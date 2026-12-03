@@ -26,12 +26,21 @@ Serve Python 3.10+ (consigliato un ambiente conda/venv dove si può usare pip) e
 Dal telefono, collegato alla stessa rete Wi-Fi, apri `http://IP-DEL-PC:8501`. Per usarla anche fuori sede serve una VPN
 (o un servizio come Tailscale): non esporre la porta direttamente su Internet. Password: variabile d'ambiente `SIM_PASSWORD`.
 
+## Uso
+- **Salva per ora**: salva i dati inseriti, anche se incompleti, compresi i file caricati. La bozza si riprende da
+  "Bozze salvate" in cima alla pagina; da lì si può anche scaricare come zip e ricaricarla in seguito.
+- **Svuota campi**: riporta tutti i campi ai valori predefiniti (chiede conferma). Dopo una simulazione riuscita i campi
+  si svuotano da soli; i dati usati restano nella cartella della simulazione, in archivio.
+- La simulazione gira sul server in un processo separato: si può chiudere la pagina o bloccare il telefono. Riaprendo
+  l'app compare il riquadro "Simulazione in corso" (pulsante "Segui") e, a calcolo finito, la si apre dall'archivio.
+
 ## Limiti
-- Massimo 600 configurazioni per simulazione (circa 0,5 s ciascuna con numba, molto di più senza).
+- Massimo 3.000 configurazioni per simulazione (circa 0,5 s ciascuna con numba, molto di più senza).
 - Il primo calcolo per un sito scarica 19 anni di dati PVGIS (1-2 minuti); poi restano in cache sul server.
-- Il tempo massimo di una simulazione è 40 minuti.
-- Archivio: ogni simulazione resta in una cartella `AAAAMMGG_HHMMSS_nome` (cartella `archivio_simulazioni` accanto ad `app.py`,
-  oppure quella indicata dalla variabile d'ambiente `SIM_JOBS_DIR`) e si riapre dalla sezione "Archivio" in fondo alla pagina. L'app non
-  cancella né sovrascrive nulla. Su Streamlit Community Cloud il disco si azzera quando l'app si riavvia o viene
-  aggiornata: scarica sempre lo zip. Su un PC dell'ufficio (opzione B) imposta `SIM_JOBS_DIR` su una cartella di rete
+- Il tempo massimo di una simulazione è 12 ore (`TIMEOUT_S` in `app.py`).
+- Archivio: ogni simulazione resta in una cartella `AAAAMMGG_HHMMSS_nome` (cartella `archivio_simulazioni` accanto ad
+  `app.py`, oppure quella indicata dalla variabile d'ambiente `SIM_JOBS_DIR`) e si riapre dalla sezione "Archivio" in
+  fondo alla pagina. L'app non cancella né sovrascrive nulla. Su Streamlit Community Cloud il disco si azzera quando
+  l'app si riavvia o viene aggiornata (e un riavvio interrompe le simulazioni in corso): scarica sempre lo zip di
+  simulazioni e bozze che ti servono. Su un PC dell'ufficio (opzione B) imposta `SIM_JOBS_DIR` su una cartella di rete
   con backup.
