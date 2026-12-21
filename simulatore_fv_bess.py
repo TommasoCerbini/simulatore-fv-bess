@@ -1,6 +1,19 @@
 """
-SIMULATORE FV + BESS - VALUTAZIONE TECNICO-ECONOMICA A PASSO QUARTORARIO SU 20 ANNI  (rev8)
-===================================================================================
+SIMULATORE FV + BESS - VALUTAZIONE TECNICO-ECONOMICA A PASSO QUARTORARIO SU 20 ANNI  (rev10)
+====================================================================================
+
+NOVITÀ DELLA rev10 (logica di dispatch e calcolo economico invariati rispetto alla rev9)
+  - relazione "per configurazioni" (TIPO_RELAZIONE = 'configurazioni', sezione 12 ter): per configurazioni già scelte
+    (1, 2, 3... indicate in RELAZIONE_CONFRONTO), senza ricerca dell'ottimo: un capitolo per configurazione con energia,
+    giornata media e giornate tipiche, flussi di cassa del primo anno mese per mese e di tutti gli anni con la media,
+    bolletta dell'energia e differenza flusso - bolletta, superficie e piante del campo; poi confronto e conclusioni.
+    In questa modalità la griglia FV x BESS è ridotta da sola alle sole taglie delle configurazioni (più veloce)
+  - capitolo sull'iperammortamento (IPERAMMORTAMENTO, legge 199/2025 e DI 7/5/2026 art. 8): limite del 105% del
+    fabbisogno, sezione agevolata, massimali €/kW e coefficiente α della batteria, risparmio IRES per configurazione
+  - Excel: fogli Flussi_mese_<n> e Flussi_anno_<n> (con bolletta, differenza e colonna vuota per la rata del mutuo)
+  - consumi: nuova modalità 'nessuna' (consumi misurati, nessun aumento) in MODALITA_CRESCITA_CONSUMI
+  - componenti del prezzo di acquisto aggiornate dalle bollette Axpo (dic-25 / ago-26); inflazione 1,8% su prezzi di
+    vendita, prezzi di acquisto e costi di esercizio
 
 NOVITÀ DELLA rev8 (logica di dispatch e calcolo economico invariati rispetto alla rev7)
   - relazione a 20 anni con la struttura obiettivo / dati di ingresso / metodi / risultati / conclusioni: tutti gli
@@ -38,6 +51,7 @@ STRUTTURA DEL CODICE
   11 PROGRAMMA PRINCIPALE
   12 RELAZIONE               scrittura Word, grafici semplici, relazione sull'anno cliente (facoltativa)
   12 bis RELAZIONE A 20 ANNI configurazioni A, B, C, D, grafici d'insieme, relazione secondo il modello
+  12 ter RELAZIONE PER CONFIGURAZIONI configurazioni 1, 2, 3... già scelte, flussi e bolletta, iperammortamento
   13 VALUTAZIONE ACCUMULO    solo impianti senza BESS: conviene un accumulo e di che taglia
   14 SUPERFICIE ED EMISSIONI numero di moduli, superficie a terra o integrata, CO2 evitata
   15 BUSINESS PLAN           secondo documento Word, taglio economico-finanziario, sulla configurazione proposta
@@ -160,9 +174,9 @@ SPREAD_MINIMO_EUR_MWH = 30              # margine minimo per kWh comprato perch�
                                         # parte l'usura (i cicli in più sono già contati nel degrado e nelle sostituzioni)
 
 # ---- 1.5 Configurazioni da analizzare ------------------------------------------------
-FV_MIN_KWP, FV_MAX_KWP, FV_PASSO_KWP = 100, 100, 10        # griglia delle taglie FV
-BESS_MIN_KWH, BESS_MAX_KWH, BESS_PASSO_KWH = 300, 300, 10   # griglia delle capacità BESS
-CONFIGURAZIONE_DA_ANALIZZARE = (400, 800)    # (kWp, kWh) mostrata nei grafici di dettaglio, es. (275, 200);
+FV_MIN_KWP, FV_MAX_KWP, FV_PASSO_KWP = 100,500,50        # griglia delle taglie FV
+BESS_MIN_KWH, BESS_MAX_KWH, BESS_PASSO_KWH = 200,800,50   # griglia delle capacità BESS
+CONFIGURAZIONE_DA_ANALIZZARE = (500, 450)    # (kWp, kWh) mostrata nei grafici di dettaglio, es. (275, 200);
                                         # None = configurazione ottima tecnico-economica
 CONFRONTI = []  # coppie da confrontare voce per voce ((kWp, kWh), (kWp, kWh)), ...], [] = nessun confronto (il foglio Confronti non viene creato)
 
@@ -225,15 +239,34 @@ MOTIVO_AUMENTO_CONSUMI = ("che tiene conto dell'ampliamento dell'attività del c
                           "a quelli misurati")   # frase della relazione sul perché dell'aumento dei consumi
                                         # ('costante'); vuoto = nessuna motivazione
 
+# Tipo di relazione (sezione 12 ter)
+TIPO_RELAZIONE = "ottimi"               # 'ottimi': relazione a 20 anni con tutti gli ottimi e 2-4 configurazioni A, B, C, D
+                                        # 'configurazioni': configurazioni già scelte, nell'ordine di RELAZIONE_CONFRONTO
+                                        #   (es. [(500, 800), (350, 800), (500, 450)]), numerate 1, 2, 3 e tutte nel dettaglio;
+                                        #   niente ricerca dell'ottimo, flussi di cassa mese per mese e anno per anno, bolletta.
+                                        #   Solo per l'autoconsumo a distanza (CONFIGURAZIONE = 'distanza')
+TESTO_SCELTA_CONFIGURAZIONI = ""        # 'configurazioni': frase che introduce l'elenco, es. "Sono analizzate tre configurazioni,
+                                        #   emerse dall'incontro con il cliente"; vuoto = frase standard
+NOTE_OBIETTIVO = []                     # 'configurazioni': altri paragrafi dell'obiettivo (elenco di frasi)
+IPERAMMORTAMENTO = True                 # 'configurazioni': capitolo sull'iperammortamento (L. 199/2025, DI 7/5/2026 art. 8)
+IPER_SEZIONE_KWP = None                 # kWp della sezione agevolata se l'intero campo supera il 105% del fabbisogno;
+                                        #   None = multiplo di 50 kWp più grande entro il limite
+IPER_LETTERA_MODULI = "c"               # moduli ENEA considerati: 'b' (celle UE >= 23,5%) o 'c' (bifacciali HJT/tandem UE >= 24%)
+IPER_NOTA_MODULI = ("Poiché oggi non sono disponibili moduli di lettera b), nel seguito si considerano solo moduli di "
+                    "lettera c).")      # frase sui moduli nei requisiti; vuoto = nessuna
+IPER_ALIQUOTA_IRES = 0.24               # aliquota per il risparmio d'imposta
+
 # ---- 1.6 Consumi e bootstrap ---------------------------------------------------------
 ANNO_INIZIO = 2027                      # primo anno di esercizio
 VITA_UTILE = 20                         # anni simulati e orizzonte del VAN
-CRESCITA_CONSUMI = 0.01                 # crescita LINEARE annua: anno k = storico x (1 + k x 1%)
-MODALITA_CRESCITA_CONSUMI = "costante"  # come variano i consumi del file del cliente (vale per 20 anni e per l'anno cliente):
+MODALITA_CRESCITA_CONSUMI = "nessuna"   # come variano i consumi del file del cliente (vale per 20 anni e per l'anno cliente).
+                                        # Si usa UN SOLO parametro, quello della modalità scelta:
+                                        # 'nessuna' : consumi misurati, nessun aumento (gli altri parametri sono ignorati)
                                         # 'costante': tutti gli anni = consumi forniti x (1 + AUMENTO_CONSUMI)
                                         # 'lineare' : anno k = consumi forniti x (1 + k x CRESCITA_CONSUMI)
                                         # 'scalini' : aumenti a gradini definiti in SCALINI_CONSUMI
-AUMENTO_CONSUMI = 0.07                  # 'costante': +10% sui consumi forniti per tutto l'orizzonte
+AUMENTO_CONSUMI = 0.0                   # solo 'costante': aumento fisso sui consumi forniti, es. 0.10 = +10% tutti gli anni
+CRESCITA_CONSUMI = 0.01                 # solo 'lineare': crescita annua, es. 0.01 -> anno k = storico x (1 + k x 1%)
 SCALINI_CONSUMI = [(1, 0.10), (6, 0.05)]  # 'scalini': (anno da cui vale, aumento che si aggiunge); qui +10% dal 1° anno e
                                         # +15% dal 6°. Indicando tutti gli anni si decide l'aumento anno per anno
 FINESTRA_BOOTSTRAP_GIORNI = 15          # ogni giorno simulato pesca un giorno storico simile entro +-15 gg
@@ -246,13 +279,14 @@ SEED = 42                               # numero che fissa le estrazioni casuali
 # Vendita: prezzo zonale (colonna ZONA_MERCATO del file GME) - COSTI_VENDITA.
 # Acquisto: PUN Index x (1 + perdite di rete) + somma delle altre componenti in €/kWh.
 # Le voci "STIMA" vanno sostituite con la bolletta del cliente o le tabelle ARERA della sua classe.
-COMPONENTI_ACQUISTO = {
-    "perdite_rete":            0.10,     # frazione, BT 10% (MT 3,8%) - ARERA TIS
-    "spread_fornitore":        0.015,    # €/kWh - STIMA, da contratto
-    "dispacciamento":          0.01155,  # €/kWh - corrispettivi 2026
-    "capacita":                0.0116,   # €/kWh - media II-III trim. 2026 (0,007247 e 0,015941) BT
-    "trasporto_quota_energia": 0.008,    # €/kWh - STIMA, classe BTA/MTA
-    "oneri_ASOS_ARIM":         0.025,    # €/kWh - STIMA, ARERA del. 227/2026/R/com
+COMPONENTI_ACQUISTO = {               # valori medi delle bollette Axpo (BTA6, dic-25 e ago-26); escluse quota fissa,
+                                        # quota potenza e IVA
+    "perdite_rete":            0.10,     # frazione - coefficiente perdite 1,10 (BT)
+    "spread_fornitore":        0.01537,  # €/kWh - spread 0,0117 x 1,10 + commercializzazione 0,0025
+    "dispacciamento":          0.01015,  # €/kWh - corrispettivi Terna in bolletta, media dic-25 / ago-26
+    "capacita":                0.01197,  # €/kWh - media dic-25 / ago-26, perdite incluse
+    "trasporto_quota_energia": 0.01481,  # €/kWh - quota energia della spesa di rete, media dic-25 / ago-26
+    "oneri_ASOS_ARIM":         0.03863,  # €/kWh - quota energia ASOS + ARIM, media dic-25 / ago-26
     "accisa":                  0.0125,   # €/kWh - D.Lgs 504/95, primi 200 MWh/mese
 }
 COSTI_VENDITA_EUR_KWH = 0.0             # €/kWh tolti a ogni kWh venduto (corrispettivi GSE / trader); 0 = pagato al prezzo zonale
@@ -260,9 +294,9 @@ PREZZO_MEDIO_ANNO1_EUR_MWH = None       # il file GME dà l'andamento di un anno
                                         # Se si indica un valore (es. 100 da forward) tutti i prezzi del file vengono riscalati
                                         # per avere quella media nel primo anno, mantenendo la forma oraria e stagionale.
                                         # None = prezzi del file così come sono
-VARIAZIONE_PREZZO_ACQUISTO = 0.02       # variazione annua composta del prezzo di acquisto (intero, componenti comprese)
-                                        # dal 2° anno: anno k = prezzo anno 1 x (1 + 2%)^(k-1); 0 = prezzi costanti per 20 anni
-VARIAZIONE_PREZZO_VENDITA = 0.0         # come sopra, per il prezzo di vendita
+VARIAZIONE_PREZZO_ACQUISTO = 0.018      # variazione annua composta del prezzo di acquisto (intero, componenti comprese)
+                                        # dal 2° anno: anno k = prezzo anno 1 x (1 + 1,8%)^(k-1); 0 = prezzi costanti per 20 anni
+VARIAZIONE_PREZZO_VENDITA = 0.018       # come sopra, per il prezzo di vendita (il premio sull'energia condivisa resta fisso)
 CONFIGURAZIONE = "distanza"             # 'distanza': autoconsumo a distanza - tutta l'energia prodotta è venduta in rete e
                                         #   sull'energia condivisa (minimo orario tra immessa e consumata) si riceve il premio
                                         #   INCENTIVO_AUTOCONSUMO_EUR_KWH; nessuna riduzione della spesa per l'energia acquistata
@@ -272,18 +306,18 @@ QUOTA_PREMIO_PRODUTTORE = 0.55          # 'distanza': il premio sull'energia con
 CONTRIBUTO_ARERA_EUR_KWH = 0.0          # 'distanza': eventuale restituzione di componenti tariffarie sull'energia condivisa
 
 # ---- 1.8 Economia --------------------------------------------------------------------
-CAPEX_FV_CURVA = [(100, 1300),(200, 1250), (300, 1050),(350, 1000),(400, 950), (500, 900),(600, 840), (700,800), (1000, 720)]   # (kWp, €/kWp) chiavi in mano, interpolata
+CAPEX_FV_CURVA = [(100, 1370),(200, 1320), (300, 1120),(350, 1070),(400, 1020), (500, 970),(600, 930), (700,870), (1000, 790)]   # (kWp, €/kWp) chiavi in mano, interpolata
 CAPEX_FV_FISSO = 0                  # € progettazione, pratiche, connessione
 # Costo dell'accumulo come quello del FV: curva (capacità nominale kWh, €/kWh) interpolata sulla capacità; prima del
 # primo punto e dopo l'ultimo vale il valore del punto estremo. Si usa la curva dell'accoppiamento scelto (ACCOPPIAMENTO_BESS).
-CAPEX_BESS_CURVA_AC = [(100, 200), (200, 200), (400, 200), (600, 200), (800, 200), (1000, 200)]   # (kWh, €/kWh) BESS in AC
+CAPEX_BESS_CURVA_AC = [(100, 235), (200, 235), (400, 235), (600, 235), (800, 235), (1000, 235)]   # (kWh, €/kWh) BESS in AC
 CAPEX_BESS_CURVA_DC = [(100, None), (200, None), (400, None), (600, None), (800, None), (1000, None)]  # (kWh, €/kWh) BESS in
                                         # DC: DA COMPILARE (con valori None il programma si ferma se ACCOPPIAMENTO_BESS = 'DC')
-CAPEX_BESS_FISSO = 10000                 # € opere, quadri, pratiche antincendio
+CAPEX_BESS_FISSO = 20000                 # € opere, quadri, pratiche antincendio
 OPEX_FV_EUR_KWP_ANNO = 12
 OPEX_BESS_PCT_CAPEX = 0.015
 ASSICURAZIONE_PCT_CAPEX = 0
-INFLAZIONE_OPEX = 0.02
+INFLAZIONE_OPEX = 0.018                 # variazione annua dei costi di esercizio
 ANNO_SOSTITUZIONE_INVERTER = None         # None = mai
 COSTO_INVERTER_EUR_KWP = 0
 SOSTITUZIONE_INVERTER_PCT_CAPEX = 0.10  # costo della sostituzione inverter nell'anno ANNO_SOSTITUZIONE_INVERTER, in % del CAPEX FV
@@ -524,6 +558,8 @@ def leggi_consumi(path):
 def fattori_consumi(n):
     """Fattore moltiplicativo dei consumi del cliente per ognuno degli n anni (MODALITA_CRESCITA_CONSUMI)."""
     m = str(MODALITA_CRESCITA_CONSUMI).strip().lower()
+    if m in ("nessuna", "nessuno", "zero", "none", ""):
+        return np.ones(n)
     if m == "costante":
         return np.full(n, 1 + AUMENTO_CONSUMI)
     if m == "lineare":
@@ -533,12 +569,14 @@ def fattori_consumi(n):
         for anno, aumento in SCALINI_CONSUMI:
             f[max(int(anno), 1) - 1:] += aumento
         return f
-    sys.exit(f"MODALITA_CRESCITA_CONSUMI = '{MODALITA_CRESCITA_CONSUMI}' non valida: usare 'costante', 'lineare' o 'scalini'.")
+    sys.exit(f"MODALITA_CRESCITA_CONSUMI = '{MODALITA_CRESCITA_CONSUMI}' non valida: usare 'nessuna', 'costante', 'lineare' o 'scalini'.")
 
 
 def descrizione_crescita():
     """Frase che descrive come sono stati aumentati i consumi (per stampa e relazione)."""
     m = str(MODALITA_CRESCITA_CONSUMI).strip().lower()
+    if m in ("nessuna", "nessuno", "zero", "none", ""):
+        return "consumi del cliente come misurati, senza aumenti"
     if m == "costante":
         return f"consumi del cliente aumentati del {AUMENTO_CONSUMI * 100:.0f}% per tutto l'orizzonte"
     if m == "lineare":
@@ -1303,8 +1341,17 @@ def controlla_voci_relazione():
     """Ferma il programma PRIMA delle simulazioni se una voce di RELAZIONE_CONFRONTO / RELAZIONE_DETTAGLIO non è valida."""
     if not GENERA_RELAZIONE:
         return
+    if str(TIPO_RELAZIONE).strip().lower() not in ("ottimi", "configurazioni"):
+        sys.exit(f"   STOP: TIPO_RELAZIONE = {TIPO_RELAZIONE!r} non valido: usare 'ottimi' o 'configurazioni'.")
+    if str(IPER_LETTERA_MODULI).strip().lower() not in ("b", "c"):
+        sys.exit(f"   STOP: IPER_LETTERA_MODULI = {IPER_LETTERA_MODULI!r} non valido: usare 'b' o 'c'.")
+    per_conf = str(TIPO_RELAZIONE).strip().lower() == "configurazioni"
+    if per_conf and str(CONFIGURAZIONE).strip().lower() != "distanza":
+        print("   ! TIPO_RELAZIONE = 'configurazioni' è pensata per l'autoconsumo a distanza: con 'sito' si scrive la "
+              "relazione a 20 anni con gli ottimi.")
+        per_conf = False
     ammessi = set(ottimi_combinati()) | set(CRITERI_SINGOLI) | {"autosufficienza_griglia"}
-    conf, det = list(RELAZIONE_CONFRONTO or []), list(RELAZIONE_DETTAGLIO or [])
+    conf, det = list(RELAZIONE_CONFRONTO or []), [] if per_conf else list(RELAZIONE_DETTAGLIO or [])
     if not conf:
         sys.exit("   STOP: RELAZIONE_CONFRONTO è vuoto: indicare da 2 a 4 configurazioni da confrontare in relazione.")
     for nome, elenco, lettere_ok in (("RELAZIONE_CONFRONTO", conf, False), ("RELAZIONE_DETTAGLIO", det, True)):
@@ -1316,7 +1363,7 @@ def controlla_voci_relazione():
                 sys.exit(f"   STOP: voce {v!r} di {nome} non riconosciuta. Ammessi: (kWp, kWh), "
                          + ("una lettera da A a " + LETTERE[len(conf) - 1] + ", " if lettere_ok else "")
                          + ", ".join(sorted(ammessi)))
-    if len(conf) > 4:
+    if len(conf) > 4 and not per_conf:
         print(f"   ! RELAZIONE_CONFRONTO ha {len(conf)} voci: la relazione è pensata per 2-4 configurazioni a confronto.")
 
 
@@ -1991,6 +2038,27 @@ def esporta_excel(path, A20, ACL, marg_fv, marg_bess, confronti, fl20, kpi20, di
                     f"Bilancio mensile del primo anno simulato: configurazione {c['lettera']}, {nome_c}", "Energie in kWh.",
                     {**{x: eur for x in c["bil"].columns if x.endswith("kWh")},
                      **{x: pct for x in c["bil"].columns if x.endswith("%")}})
+            if "mensile" in c:                           # relazione per configurazioni: flussi e bolletta
+                fm = c["mensile"].copy()
+                fm["rata_mutuo_EUR"] = None
+                tabella(f"Flussi_mese_{c['lettera']}_{nome_c}", fm,
+                        f"Flussi di cassa e bolletta del primo anno, mese per mese: configurazione {c['lettera']}, {nome_c}",
+                        "Premio ripartito sui mesi in proporzione all'energia condivisa, costi di esercizio in parti uguali. "
+                        "Bolletta = consumi x prezzo di acquisto; differenza = flusso dell'impianto - bolletta. "
+                        "Colonna rata_mutuo_EUR da compilare.",
+                        {x: eur for x in fm.columns if x.endswith(("_kWh", "_EUR"))})
+                fa = bolletta_e_differenza(c["fl"])[["anno", "consumo_kWh", "produzione_kWh", "energia_condivisa_kWh",
+                                                     "ricavi_immissione_EUR", "arbitraggio_EUR",
+                                                     "incentivo_autoconsumo_EUR", "costi_EUR", "flusso_EUR",
+                                                     "bolletta_EUR", "differenza_EUR", "cumulato_EUR"]].copy()
+                media = fa.drop(columns=["anno", "cumulato_EUR"]).mean()
+                fa = pd.concat([fa.astype(object), pd.DataFrame([{"anno": "Media", **media.to_dict()}])],
+                               ignore_index=True)
+                fa["rata_mutuo_EUR"] = None
+                tabella(f"Flussi_anno_{c['lettera']}_{nome_c}", fa,
+                        f"Flussi di cassa e bolletta anno per anno: configurazione {c['lettera']}, {nome_c}",
+                        "Cumulato = somma dei flussi meno l'investimento. Colonna rata_mutuo_EUR da compilare.",
+                        {x: eur for x in fa.columns if x.endswith(("_kWh", "_EUR"))})
     par = pd.DataFrame([(k, json.dumps(globals()[k], ensure_ascii=False) if isinstance(globals()[k], (list, dict, tuple))
                          else globals()[k]) for k in NOMI_PARAMETRI], columns=["parametro", "valore"])
     ws = tabella("Parametri", par, "Parametri usati in questa analisi")
@@ -2453,6 +2521,24 @@ def _scrivi_docx_pydocx(blocchi, path):
                 r.bold, r.font.color.rgb = True, NERO
             r = p.add_run(b[1])
             r.font.color.rgb = NERO
+        elif b[0] == "pb":
+            doc.add_page_break()
+        elif b[0] == "img2":                             # due figure affiancate, ognuna con la sua didascalia
+            t = doc.add_table(rows=2, cols=len(b[1]))
+            t.alignment = WD_TABLE_ALIGNMENT.CENTER
+            for j, (f, didascalia) in enumerate(b[1]):
+                p = t.cell(0, j).paragraphs[0]
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.keep_with_next = True
+                p.add_run().add_picture(f, width=int(larghezza * b[2]))
+                q = t.cell(1, j).paragraphs[0]
+                q.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                r = q.add_run(didascalia)
+                r.italic, r.font.color.rgb = True, NERO
+            for riga in t.rows:
+                tr_pr = riga._tr.get_or_add_trPr()
+                tr_pr.append(tr_pr.makeelement(qn("w:cantSplit"), {}))
+            doc.add_paragraph()
         elif b[0] == "img":
             doc.add_picture(b[1], width=int(larghezza * b[2]))
             doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -2518,9 +2604,19 @@ def _scrivi_docx_interno(blocchi, path):
         ppr += f'<w:jc w:val="{jc}"/>' + (f'<w:outlineLvl w:val="{outline}"/>' if outline is not None else "")
         return f"<w:p><w:pPr>{ppr}</w:pPr>{run(testo, b, i)}</w:p>"
 
-    corpo, media = [], []
+    espansi = []                                         # figure affiancate -> una sotto l'altra con la didascalia
     for blocco in blocchi:
+        if blocco[0] == "img2":
+            for f, didascalia in blocco[1]:
+                espansi += [("img", f, min(0.5, 2 * blocco[2])), ("p", didascalia, dict(i=True, c=True, j=False))]
+        else:
+            espansi.append(blocco)
+    corpo, media = [], []
+    for blocco in espansi:
         tipo = blocco[0]
+        if tipo == "pb":
+            corpo.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+            continue
         if tipo == "p":
             _, testo, o = blocco
             jc = "center" if o.get("c") else ("both" if o.get("j", True) else "left")
@@ -3286,6 +3382,12 @@ def _cfg(kwp, kwh, unita=False):
     return f"{_it(kwp)}" + (f" + {_it(kwh)}" if kwh > 0 else "")
 
 
+def relazione_per_configurazioni():
+    """True se si scrive la relazione per configurazioni (sezione 12 ter) invece di quella con gli ottimi."""
+    return (str(TIPO_RELAZIONE).strip().lower() == "configurazioni"
+            and str(CONFIGURAZIONE).strip().lower() == "distanza")
+
+
 def configurazioni_relazione(g, crit):
     """Configurazioni della relazione: RELAZIONE_CONFRONTO -> elenco [{chiave (kWp, kWh), ruoli}] nell'ordine (lettere A, B,
     C...); RELAZIONE_DETTAGLIO -> sottoinsieme (una voce non a confronto viene aggiunta in fondo). Nessuna simulazione."""
@@ -3317,7 +3419,7 @@ def configurazioni_relazione(g, crit):
         aggiungi(*risolvi(v))
     n_conf = len(conf)
     det = []
-    for v in RELAZIONE_DETTAGLIO or []:
+    for v in ([] if relazione_per_configurazioni() else RELAZIONE_DETTAGLIO or []):
         x = _voce_relazione(v)
         if isinstance(x, str) and len(x) == 1 and x in LETTERE:
             c = conf[min(LETTERE.index(x), n_conf - 1)]
@@ -3330,10 +3432,11 @@ def configurazioni_relazione(g, crit):
         print(f"   ! Relazione: {len(conf) - n_conf} configurazioni di RELAZIONE_DETTAGLIO non erano a confronto: aggiunte.")
     if len(conf) > len(LETTERE):
         sys.exit(f"   STOP: troppe configurazioni per la relazione ({len(conf)}): al massimo {len(LETTERE)}.")
+    per_conf = relazione_per_configurazioni()
     for i, c in enumerate(conf):
-        c["lettera"], c["colore"] = LETTERE[i], COLORI_LETTERE[i % len(COLORI_LETTERE)]
+        c["lettera"], c["colore"] = (str(i + 1) if per_conf else LETTERE[i]), COLORI_LETTERE[i % len(COLORI_LETTERE)]
         c["kwp"], c["kwh"] = c["chiave"]
-        c["dettaglio"] = c in det
+        c["dettaglio"] = per_conf or c in det
     return conf
 
 
@@ -3358,6 +3461,7 @@ def prepara_relazione(A):
             grafico_giornata_media(A["sc"], r, f01, f"Giornata media di ogni mese - primo anno simulato - "
                                                      f"{_cfg(kwp, kwh, True)}")
             c["fig"]["01"] = f01
+            c["mensile"] = flussi_mensili(A["sc"], r, bolletta_e_differenza(c["fl"]))
         del r
         print(f"   {c['lettera']}  {_cfg(kwp, kwh, True):<20} {', '.join(c['ruoli']):<40} "
               f"{'dettaglio' if c['dettaglio'] else ''}")
@@ -4636,6 +4740,811 @@ def scrivi_relazione(A, path):
 
 
 # #####################################################################################
+#  12 ter. RELAZIONE PER CONFIGURAZIONI (TIPO_RELAZIONE = 'configurazioni')
+# #####################################################################################
+# Relazione per il committente quando le configurazioni sono già state scelte (RELAZIONE_CONFRONTO, 1-8 voci, numerate
+# 1, 2, 3...): nessuna presentazione degli ottimi, un capitolo per configurazione e molta attenzione ai flussi di cassa.
+#   1. Obiettivo (configurazioni, consumi usati, flussi e bolletta, definizione di copertura, iperammortamento)
+#   2. Dati di ingresso: sito e autoconsumo a distanza, consumi, producibilità (G1), prezzi
+#   3. Metodi: calcolo dell'energia, flussi di cassa e bollette (voci, inflazione, differenza), indicatori
+#   4... un capitolo per configurazione, su pagina nuova: sintesi, energia nell'anno (R1, bilancio mensile, giornata
+#        media 01, giornate tipiche R4, R2), flussi e bolletta del primo anno mese per mese, flussi e bolletta anno per
+#        anno con media (R11, R6), superficie (tabella, sezione R8, piante R9 affiancate a due a due)
+#   N. confronto tra le configurazioni (tabella, G4) e conclusioni
+#   N+1. iperammortamento (IPERAMMORTAMENTO = True): misura, requisiti dell'art. 8 del decreto attuativo, verifica del
+#        limite del 105%, sezione agevolata e beneficio fiscale per ogni configurazione, limiti e verifiche
+# BOLLETTA: in autoconsumo a distanza il committente paga la stessa bolletta con o senza impianto, quindi la bolletta
+# non entra in VAN e payback; la relazione la affianca ai flussi: bolletta = consumi x prezzo di acquisto quarto d'ora
+# per quarto d'ora (costo_energia_senza_impianto_EUR), differenza = flusso dell'impianto - bolletta. La rata di un
+# eventuale mutuo è una colonna vuota nei fogli Excel Flussi_mese / Flussi_anno.
+
+# Iperammortamento (legge 199/2025, art. 1 commi 427-436; DI MIMIT-MEF 7 maggio 2026, art. 8 e Allegato 1 sez. II)
+IPER_MASSIMALI_FV = [(20, 1420, 1500), (200, 1120, 1200), (600, 1020, 1100), (1000, 910, 1000), (1e12, 840, 940)]
+                                        # (fino a kWp, €/kW moduli lettera b, €/kW moduli lettera c) - Allegato 1
+IPER_ALFA_FV = [(20, 2.0), (200, 1.5), (600, 1.5), (1000, 1.2), (1e12, 1.0)]   # coefficiente α (Tabella 2b), fotovoltaico
+IPER_SCAGLIONI = [(2.5e6, 1.80), (10e6, 1.00), (20e6, 0.50)]                   # maggiorazione per scaglioni di investimento
+IPER_LIMITE_FABBISOGNO = 1.05           # producibilità massima attesa / fabbisogno della struttura produttiva
+
+
+def bolletta_e_differenza(fl):
+    """Flussi annui con le colonne della relazione per configurazioni: bolletta (senza impianto), costi di esercizio
+    complessivi (esercizio + sostituzioni) e differenza flusso - bolletta."""
+    fl = fl.copy()
+    fl["bolletta_EUR"] = fl.costo_energia_senza_impianto_EUR
+    fl["costi_EUR"] = fl.opex_EUR + fl.sost_inverter_EUR + fl.sost_bess_EUR
+    fl["differenza_EUR"] = fl.flusso_EUR - fl.bolletta_EUR
+    return fl
+
+
+def flussi_mensili(sc, r, fl):
+    """Flussi di cassa del primo anno mese per mese, coerenti con la riga del primo anno di valuta(): vendita,
+    risparmio ('sito') e arbitraggio dalle serie quartorarie; premio dell'anno ripartito sui mesi in proporzione
+    all'energia condivisa ('distanza') o autoconsumata ('sito'); costi di esercizio e sostituzioni in parti uguali.
+    Bolletta = consumi x prezzo di acquisto (senza impianto); differenza = flusso - bolletta."""
+    Q = sc.q_anno
+    dist = str(CONFIGURAZIONE).strip().lower() == "distanza"
+    mese = np.repeat(np.asarray(sc.giorni[:sc.giorni_anno].to_period("M").astype(str)), Q_GIORNO)
+    cons, pa, pv = sc.consumi[:Q], sc.p_acq[:Q], sc.p_ven[:Q]
+    uscita = (r["diretto"] + r["scarica"] + r["immissione"])[:Q] if dist else r["immissione"][:Q]
+    arb = (r["scarica_arb"] - r["carica_rete"])[:Q] * pa
+    d = pd.DataFrame({"mese": mese, "consumo_kWh": cons, "produzione_kWh": r["pv"][:Q], "immessa_kWh": uscita,
+                      "ricavi_vendita_EUR": uscita * pv,
+                      "risparmio_bolletta_EUR": 0.0 if dist else cons * pa - (r["prelievo"] + r["carica_rete"])[:Q] * pa - arb,
+                      "arbitraggio_EUR": arb, "bolletta_EUR": cons * pa,
+                      "quota_premio": 0.0 if dist else (r["diretto"] + r["scarica"])[:Q]})
+    m = d.groupby("mese", sort=False).sum()
+    if dist:
+        ch = pd.Series(r["condivisa_h"][:Q // 4]).groupby(mese[::4]).sum()
+        m["quota_premio"] = ch.reindex(m.index).values
+        m["condivisa_kWh"] = m.quota_premio
+    a1 = fl.iloc[0]
+    tot_q = m.quota_premio.sum()
+    m["premio_EUR"] = a1.incentivo_autoconsumo_EUR * (m.quota_premio / tot_q if tot_q > 0 else 1 / len(m))
+    m["costi_esercizio_EUR"] = (a1.opex_EUR + a1.sost_inverter_EUR + a1.sost_bess_EUR) / len(m)
+    m["flusso_impianto_EUR"] = (m.ricavi_vendita_EUR + m.risparmio_bolletta_EUR + m.arbitraggio_EUR + m.premio_EUR
+                                + m.costi_esercizio_EUR)
+    m["differenza_EUR"] = m.flusso_impianto_EUR - m.bolletta_EUR
+    m = m.drop(columns="quota_premio").reset_index()
+    for col, ann in (("flusso_impianto_EUR", "flusso_EUR"), ("bolletta_EUR", "costo_energia_senza_impianto_EUR")):
+        if abs(m[col].sum() - a1[ann]) > 1e-3 * max(1.0, abs(a1[ann])):
+            print(f"   ! Flussi mensili: la somma dei mesi di {col} ({m[col].sum():.0f}) non torna con l'anno ({a1[ann]:.0f})")
+    return m
+
+
+def grafico_flussi_annui(c, file):
+    """R11: flusso di cassa dell'impianto, bolletta (uscita) e differenza, anno per anno."""
+    import matplotlib
+    if not MOSTRA_GRAFICI:
+        matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FuncFormatter
+    fl = c["fl"]
+    with plt.rc_context({"font.size": 12, "axes.grid": False, "axes.spines.top": False, "axes.spines.right": False,
+                         "axes.titlesize": 13, "axes.titleweight": "bold"}):
+        fig, ax = plt.subplots(figsize=(10, 4.6))
+        x, w = fl.anno.values, 0.38
+        ax.bar(x - w / 2, fl.flusso_EUR / 1000, w, color="#2e8b57", label="Flusso di cassa dell'impianto")
+        ax.bar(x + w / 2, -fl.bolletta_EUR / 1000, w, color="#9aa5b1", label="Bolletta dell'energia (uscita)")
+        ax.plot(x, fl.differenza_EUR / 1000, "o-", color="#1b4f72", lw=2, label="Differenza (impianto - bolletta)")
+        ax.axhline(0, color="black", lw=0.8)
+        ax.set_xticks(x[::2], [str(v) for v in x[::2]])
+        ax.set_ylabel("Migliaia di €")
+        ax.yaxis.grid(True, alpha=.3)
+        ax.set_axisbelow(True)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _it(v)))
+        ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.1), ncol=3, fontsize=10.5)
+        ax.set_title(f"Flusso di cassa dell'impianto e bolletta, anno per anno - {_cfg(c['kwp'], c['kwh'], True)}")
+        fig.savefig(file, dpi=150, bbox_inches="tight", facecolor="white")
+        plt.close(fig)
+    return file
+
+
+def _iper_fascia(tabella, kwp):
+    return next(x for x in tabella if kwp <= x[0])
+
+
+def _iper_maggiorazione(costo):
+    """Maggiorazione (deduzione aggiuntiva) per scaglioni: 180% fino a 2,5 M€, 100% fino a 10 M€, 50% fino a 20 M€."""
+    tot, prima = 0.0, 0.0
+    for fino, perc in IPER_SCAGLIONI:
+        tot += max(min(costo, fino) - prima, 0) * perc
+        prima = fino
+    return tot
+
+
+def iperammortamento(conf, fabbisogno_kWh, prod_kwh_kwp):
+    """Sezione agevolata e beneficio fiscale di ogni configurazione (art. 8 del decreto attuativo). La producibilità
+    attesa (PVGIS, kWh/kWp x kWp) non può superare il 105% del fabbisogno: se l'intero campo lo supera si agevola una
+    sezione da IPER_SEZIONE_KWP (None = il multiplo di 50 kWp più grande entro il limite) con tutta la batteria."""
+    lim = IPER_LIMITE_FABBISOGNO * fabbisogno_kWh
+    kwp_max = lim / prod_kwh_kwp
+    sez_auto = IPER_SEZIONE_KWP or (math.floor(kwp_max / 50) * 50 if kwp_max >= 50 else math.floor(kwp_max))
+    col = 1 if str(IPER_LETTERA_MODULI).strip().lower() == "b" else 2
+    out = []
+    for c in conf:
+        k = c["k"]
+        intero = prod_kwh_kwp * c["kwp"] <= lim
+        sez = c["kwp"] if intero else min(sez_auto, c["kwp"])
+        ekwp = k["CAPEX_FV"] / c["kwp"]
+        fv_sez = ekwp * sez
+        fv_max = _iper_fascia(IPER_MASSIMALI_FV, sez)[col] * sez
+        fv_ag = min(fv_sez, fv_max)
+        alfa = _iper_fascia(IPER_ALFA_FV, sez)[1]
+        b_max = alfa * fv_ag
+        ag = fv_ag + min(k["CAPEX_BESS"], b_max)
+        magg = _iper_maggiorazione(ag)
+        out.append(dict(c=c, intero=intero, sez=sez, ekwp=ekwp, fv_sez=fv_sez, fv_max=fv_max, fv_ag=fv_ag, alfa=alfa,
+                        b_max=b_max, ag=ag, magg=magg, risp=magg * IPER_ALIQUOTA_IRES, fv_no=k["CAPEX_FV"] - fv_sez,
+                        kwp_no=c["kwp"] - sez, prod_sez=prod_kwh_kwp * sez))
+    return dict(lim=lim, kwp_max=kwp_max, righe=out, col=col)
+
+
+def scrivi_relazione_configurazioni(A, path):
+    """Relazione per configurazioni (struttura in testa alla sezione 12 ter). Le configurazioni sono quelle di
+    RELAZIONE_CONFRONTO, tutte analizzate nel dettaglio e numerate 1, 2, 3..."""
+    import re
+    rel = A.get("relazione") or prepara_relazione(A)
+    C = rel["conf"]
+    nC = len(C)
+    con_bess = CON_BESS and any(c["kwh"] > 0 for c in C)
+    for i, c in enumerate(C, 1):
+        c["n"] = i
+        c["fl"] = bolletta_e_differenza(c["fl"])
+    FG = grafici_relazione_globali(A, rel, os.path.join(rel["cartella"], "generali"))
+    st = A["storico"]
+    n_anni = VITA_UTILE
+    anno1 = int(C[0]["fl"].anno.iloc[0])
+    prod_media = float(np.mean(list(A["anni_meteo"].values())))
+    fabb = float(st.values.sum())
+    giorni_st = (st.index[-1] - st.index[0]).days + 1
+    fabb_anno = fabb * 365 / giorni_st if not 360 <= giorni_st <= 370 else fabb
+    con_mask = bool(FILE_MASCHERINA and os.path.exists(FILE_MASCHERINA))
+    cfg = lambda c: _cfg(c["kwp"], c["kwh"], True)
+    eur = lambda v: f"{_it(v)} €"
+    pc = lambda v, d=1: _it(v, d, pct=True)
+    mwh = lambda v, d=1: f"{_it(v / 1000, d)} MWh"
+    parola = _n_parola(nC)
+    blocchi, NF, NT = [], [0], [0]
+    art = {"il": "l'", "Il": "L'", "dal": "dall'", "al": "all'", "del": "dell'", "nel": "nell'"}
+
+    def eli(t):                                          # l'80%, dell'11%, l'1,9% (non: dal 1° gennaio)
+        return re.sub(r"\b(il|Il|dal|al|del|nel) (?=(?:8|11(?![0-9.])|1(?![0-9.°])))", lambda m: art[m.group(1)], t)
+
+    def par(t, **o):
+        blocchi.append(("p", eli(t), dict(dict(j=True), **o)))
+
+    def titolo(t, livello=1, pagina=False):
+        if pagina:
+            blocchi.append(("pb",))
+        blocchi.append(("h", t, livello))
+
+    def punto(t, pre=""):
+        blocchi.append(("li", eli(t), pre))
+
+    def figura(f, didascalia, frazione=0.95):
+        if not (f and os.path.exists(f)):
+            return None
+        NF[0] += 1
+        blocchi.append(("img", f, frazione))
+        par(f"Figura {NF[0]} - {didascalia}", i=True, c=True, j=False)
+        return NF[0]
+
+    def figure_affiancate(voci, frazione=0.45):
+        el = []
+        for f, d in voci:
+            if f and os.path.exists(f):
+                NF[0] += 1
+                el.append((f, f"Figura {NF[0]} - {d}"))
+        if el:
+            blocchi.append(("img2", el, frazione))
+
+    def tabella(t, intest, righe, larg=None):
+        NT[0] += 1
+        par(f"Tabella {NT[0]} - {t}", i=True, c=True, j=False, kn=True)
+        blocchi.append(("tab", intest, righe, larg))
+        return NT[0]
+
+    pf = lambda k=1: NF[0] + k                           # numero della prossima figura / tabella
+    pt = lambda k=1: NT[0] + k
+    mese_nome = lambda m: MESI_IT[int(m[5:7]) - 1]
+    mese_breve = lambda m: f"{MESI_IT[int(m[5:7]) - 1][:3]} {m[:4]}"
+    sito = INDIRIZZO or A["sito"]
+
+    # ---- intestazione (solo senza mascherina: con la mascherina la copertina è la sua prima pagina)
+    if not con_mask:
+        par("RELAZIONE TECNICO-ECONOMICA", b=True, c=True, j=False)
+        par(("IMPIANTO FOTOVOLTAICO CON SISTEMA DI ACCUMULO" if con_bess else "IMPIANTO FOTOVOLTAICO")
+            + " IN AUTOCONSUMO A DISTANZA", b=True, c=True, j=False)
+        par(f"Sito: {sito}" + (f" - Committente: {COMMITTENTE}" if COMMITTENTE else ""), c=True, j=False)
+        par(f"Data: {date.today():%d/%m/%Y}", c=True, j=False)
+
+    # ============================================================== 1. OBIETTIVO
+    titolo("1. Obiettivo", pagina=not con_mask)
+    par("La relazione valuta, sul piano tecnico ed economico, un impianto fotovoltaico"
+        + (" abbinato a un sistema di accumulo elettrochimico (BESS)" if con_bess else "")
+        + " a beneficio delle utenze " + (f"di {COMMITTENTE}" if COMMITTENTE else "del committente")
+        + f", in configurazione di autoconsumo a distanza. L'impianto è situato presso {sito}.")
+    par((TESTO_SCELTA_CONFIGURAZIONI.strip().rstrip(":.,") if TESTO_SCELTA_CONFIGURAZIONI else
+         (f"Sono analizzate {parola} configurazioni" if nC > 1 else "È analizzata una configurazione"))
+        + (", indicate come kWp di fotovoltaico + kWh di batteria:" if con_bess else ":"))
+    for c in C:
+        punto(f"{_it(c['kwp'])} kWp di fotovoltaico" + (f" e {_it(c['kwh'])} kWh di batteria" if con_bess else "")
+              + ("." if c is C[-1] else ";"), f"Configurazione {c['n']}: ")
+    modo = str(MODALITA_CRESCITA_CONSUMI).strip().lower()
+    senza_aumento = modo == "nessuna" or (modo == "costante" and not AUMENTO_CONSUMI) or (
+        modo == "lineare" and not CRESCITA_CONSUMI)
+    par((f"Le {parola} configurazioni sono analizzate una per una, ciascuna in un capitolo dedicato, e poi messe a "
+         "confronto. " if nC > 1 else "La configurazione è analizzata in un capitolo dedicato. ")
+        + ("I consumi sono quelli effettivamente misurati, senza alcun aumento." if senza_aumento else
+           f"Ai consumi misurati sono applicati i {descrizione_crescita()} (paragrafo 2.2)."))
+    for nota in NOTE_OBIETTIVO or []:
+        if str(nota).strip():
+            par(str(nota).strip())
+    par("Particolare attenzione è data ai flussi di cassa: da quali voci derivano e come si confrontano con la spesa per "
+        "le bollette dell'energia, che il committente continua a sostenere. I flussi sono riportati mese per mese per il "
+        f"primo anno di esercizio e anno per anno, con la media, per tutta la vita utile di {n_anni} anni.")
+    par("Per \"copertura dei consumi\" (autosufficienza) si intende la quota dei consumi coperta con energia condivisa, "
+        "cioè con l'energia che l'impianto immette in rete nella stessa ora in cui le utenze la consumano.")
+    if IPERAMMORTAMENTO:
+        par("Infine, la relazione presenta la possibilità di accedere all'iperammortamento introdotto dalla Legge di "
+            "Bilancio 2026 per gli impianti da fonti rinnovabili in autoconsumo: i requisiti dell'articolo 8 del decreto "
+            "attuativo, i limiti che ne derivano per questo impianto e il calcolo del beneficio fiscale "
+            + (f"per ciascuna delle {parola} configurazioni." if nC > 1 else "per la configurazione analizzata."))
+
+    # ============================================================== 2. DATI DI INGRESSO
+    titolo("2. Dati di ingresso")
+    titolo("2.1 Sito e autoconsumo a distanza", 2)
+    par(f"Il sito si trova alle coordinate {_it(A['lat'], 4)} N, {_it(A['lon'], 4)} E. Nell'autoconsumo a distanza "
+        "tutta l'energia prodotta è immessa in rete e venduta al prezzo di mercato; sull'energia condivisa con le utenze "
+        f"del committente è riconosciuto un premio. Il premio sull'energia condivisa fino al "
+        f"{pc(QUOTA_PREMIO_PRODUTTORE, 0)} dell'energia immessa resta al produttore; quello sull'eventuale parte "
+        "eccedente deve essere destinato a finalità sociali ed è quindi escluso dai flussi di cassa, dal valore attuale "
+        "netto e dal tempo di ritorno.")
+    titolo("2.2 Consumi elettrici", 2)
+    gior = st.sum(axis=1) if getattr(st, "ndim", 1) > 1 else st
+    mens = gior.groupby(gior.index.to_period("M")).sum()
+    mens = mens.groupby(mens.index.month).mean().sort_values()
+    alti = [MESI_IT[m - 1] for m in sorted(mens.index[-2:])]
+    bassi = [MESI_IT[m - 1] for m in sorted(mens.index[:2])]
+    par(f"I consumi quartorari forniti dal committente, sommati su tutti i punti di prelievo, ammontano a {mwh(fabb)} nel "
+        f"periodo dal {st.index[0]:%d/%m/%Y} al {st.index[-1]:%d/%m/%Y}, con una potenza massima prelevata di "
+        f"{_it(st.values.max() / DT, 1)} kW. I consumi sono più alti in {_elenco(alti)} e più bassi in {_elenco(bassi)}.")
+    cons1 = C[0]["fl"].consumo_kWh.iloc[0]
+    scost = cons1 / fabb_anno - 1
+    testo = (f"Per simulare {n_anni} anni di esercizio i consumi misurati sono estesi ricampionandoli: ogni giorno simulato "
+             "riproduce un giorno reale dello stesso tipo (feriale, sabato o festivo) e della stessa stagione. ")
+    if senza_aumento:
+        testo += ("Non è applicato alcun aumento: i consumi simulati restano allineati a quelli misurati per tutta la vita "
+                  "utile. Per effetto del ricampionamento i consumi del singolo anno simulato possono scostarsi "
+                  f"leggermente da quelli misurati: nel primo anno sono {mwh(cons1)}"
+                  + (f", circa il {round(abs(scost) * 100)}% {'in più' if scost > 0 else 'in meno'}."
+                     if abs(scost) >= 0.005 else ", praticamente uguali."))
+    elif modo == "costante":
+        testo += (f"Ai consumi misurati è applicato un aumento del {_num(AUMENTO_CONSUMI * 100, 0, 1)}%"
+                  + (f", {MOTIVO_AUMENTO_CONSUMI.strip().rstrip('.')}" if MOTIVO_AUMENTO_CONSUMI else "")
+                  + f": i consumi del primo anno simulato sono {mwh(cons1)}.")
+    else:
+        testo += (f"Sono stati considerati i {descrizione_crescita()}: i consumi annui passano da {mwh(cons1)} nel "
+                  f"{ANNO_INIZIO} a {mwh(C[0]['fl'].consumo_kWh.iloc[-1])} nel {ANNO_INIZIO + n_anni - 1}.")
+    par(testo)
+    titolo("2.3 Producibilità fotovoltaica", 2)
+    falde = [f for f in FALDE if f.get("quota", 0) > 0]
+    if len(falde) == 1:
+        az = falde[0].get("azimut", 0)
+        espo = "esposti a sud" if az == 0 else f"orientati di {_it(abs(az))}° verso {'ovest' if az > 0 else 'est'}"
+        geom = f"con moduli {espo} e inclinati di {_it(falde[0].get('inclinazione', 30))}°"
+    else:
+        geom = "con moduli distribuiti su " + _elenco([f"{f['nome']} ({_it(f['quota'] * 100)}%)" for f in falde])
+    anni_m = sorted(A["anni_meteo"])
+    par(f"La produzione è stimata con il servizio PVGIS, che fornisce la produzione oraria degli anni {anni_m[0]}-"
+        f"{anni_m[-1]} per le coordinate del sito, {geom}, ombreggiamento dell'orizzonte e perdite di sistema del "
+        f"{_it(PERDITE_SISTEMA_PCT)}%. La producibilità media è di {_it(prod_media)} kWh/kWp all'anno. Ogni anno simulato "
+        "usa il meteo di un anno storico diverso, estratto a caso, per riprodurre la variabilità reale. La resa dei moduli "
+        f"diminuisce del {pc(DEGRADO_FV_PRIMO_ANNO)} nel primo anno e dello {_it(100 * DEGRADO_FV_ANNUO, 2)}% ogni anno "
+        f"successivo (Figura {pf()})."
+        + (f" La potenza dell'inverter è {_it(RAPPORTO_AC_DC, 2)} volte quella dei moduli: costa meno e lavora più a "
+           "lungo vicino alla potenza nominale, dove il rendimento è più alto." if RAPPORTO_AC_DC and RAPPORTO_AC_DC < 1
+           else ""))
+    figura(FG.get("G1_producibilita"), "Producibilità annua del fotovoltaico per kWp installato: barre con il meteo di "
+                                       "ogni anno simulato; tratteggio: resa dei moduli rispetto al nuovo", 0.85)
+    titolo("2.4 Prezzi dell'energia", 2)
+    p_ven1 = float(np.mean(A["sc"].p_ven[:A["sc"].q_anno]))
+    par(f"L'energia immessa è venduta al prezzo zonale {ZONA_MERCATO} del mercato elettrico (GME), quarto d'ora per "
+        f"quarto d'ora (media del primo anno {_it(p_ven1 * 1000, 1)} €/MWh). Il premio sull'energia condivisa è di "
+        f"{_it(INCENTIVO_AUTOCONSUMO_EUR_KWH, 3)} €/kWh, costante per tutta la vita utile.")
+
+    # ============================================================== 3. METODI
+    titolo("3. Metodi")
+    titolo("3.1 Calcolo dell'energia", 2)
+    par(f"Per ogni quarto d'ora dei {n_anni} anni si confrontano la produzione dell'impianto e i consumi delle utenze. "
+        "Il calcolo tiene conto " + ("della potenza e del rendimento della batteria, del suo invecchiamento e "
+                                     if con_bess else "") + "del calo di resa dei moduli.")
+    titolo("3.2 Flussi di cassa e bollette", 2)
+    par("Il flusso di cassa dell'impianto di ogni anno (o mese) è la somma di tre voci:")
+    punto("tutta l'energia immessa in rete, condivisa e non, è venduta al prezzo di mercato del quarto d'ora;",
+          "Ricavi dalla vendita (+): ")
+    punto(f"{_it(INCENTIVO_AUTOCONSUMO_EUR_KWH, 3)} €/kWh su ogni kWh di energia condivisa, per la parte che resta al "
+          "produttore;", "Premio sull'energia condivisa (+): ")
+    punto("manutenzione e gestione del fotovoltaico" + (" e della batteria." if con_bess else "."),
+          "Costi di esercizio (−): ")
+    v_ven, v_acq, v_op = VARIAZIONE_PREZZO_VENDITA, VARIAZIONE_PREZZO_ACQUISTO, INFLAZIONE_OPEX
+    if abs(v_ven - v_acq) < 1e-12 and abs(v_acq - v_op) < 1e-12:
+        par(f"Per tutta la vita utile prezzi dell'energia, bolletta e costi di esercizio tengono conto di un'inflazione "
+            f"del {_num(v_ven * 100, 0, 1)}% all'anno." if v_ven else
+            "Prezzi dell'energia, bolletta e costi di esercizio sono mantenuti costanti per tutta la vita utile.")
+    else:
+        q = lambda v, nome: f"{nome} varia del {_num(v * 100, 0, 1)}% all'anno" if v else f"{nome} resta costante"
+        par("Negli anni " + _elenco([q(v_ven, "il prezzo di vendita"), q(v_acq, "la bolletta"),
+                                     q(v_op, "il costo di esercizio")]) + ".")
+    par("Il flusso di cassa dell'impianto non comprende la bolletta. In autoconsumo a distanza il committente non ha uno "
+        "sconto in bolletta: continua a pagare al proprio fornitore tutta l'energia consumata, e la bolletta è la stessa "
+        "con o senza impianto. Per questo la bolletta non entra nel tempo di ritorno e nel valore attuale netto, che "
+        "misurano ciò che cambia grazie all'impianto.")
+    par("Per mostrare l'effetto sulla cassa complessiva del committente, per ogni configurazione la relazione affianca al "
+        "flusso dell'impianto la bolletta stimata e la differenza tra i due:")
+    punto("se positiva, i ricavi dell'impianto pagano tutta l'energia consumata e avanza la cifra indicata; se negativa, "
+          "è la parte della bolletta che resta da pagare.", "Differenza = flusso dell'impianto − bolletta: ")
+    par("Senza impianto la differenza sarebbe pari all'intera bolletta, con segno negativo. La rata dell'eventuale "
+        "finanziamento si aggiungerà come ulteriore uscita.")
+    titolo("3.3 Indicatori", 2)
+    punto("anni necessari perché la somma dei flussi di cassa dell'impianto ripaghi l'investimento iniziale;",
+          "Tempo di ritorno: ")
+    punto(f"guadagno complessivo nei {n_anni} anni, al netto dell'investimento, con i flussi futuri riportati al valore "
+          f"di oggi (tasso del {_num(TASSO_ATTUALIZZAZIONE * 100, 0, 1)}%).", "Valore attuale netto (VAN): ")
+
+    # ============================================================== 4... CONFIGURAZIONI
+    campi = {}                                           # kWp -> (configurazione, tabella) del primo campo descritto
+    for c in C:
+        num = 3 + c["n"]
+        c["num"] = num
+        k, fl, m, bil = c["k"], c["fl"], c["mensile"], c["bil"]
+        a1 = fl.iloc[0]
+        ok_pbp = not np.isnan(k["PbP"])
+        dirc = os.path.dirname(c["fig"]["R1_consumi_e_produzione_mensili"])
+        titolo(f"{num}. Configurazione {c['n']}: {cfg(c)}", pagina=True)
+        # ---- sintesi
+        titolo(f"{num}.1 In sintesi", 2)
+        par(f"L'investimento è di {eur(k['CAPEX'])}"
+            + (f": {eur(k['CAPEX_FV'])} per il fotovoltaico da {_it(c['kwp'])} kWp e {eur(k['CAPEX_BESS'])} per la "
+               f"batteria da {_it(c['kwh'])} kWh" if c["kwh"] > 0 else "") + ". "
+            f"L'impianto copre il {pc(k['autosufficienza_pct'])} dei consumi in media sui {n_anni} anni. "
+            + (f"L'investimento rientra in {_it(k['PbP'], 1)} anni" if ok_pbp
+               else f"L'investimento non rientra entro {n_anni} anni")
+            + f" e il valore attuale netto a {n_anni} anni è di {eur(k['VAN'])}. In media l'impianto genera "
+            f"{eur(fl.flusso_EUR.mean())} all'anno, contro una bolletta media di {eur(fl.bolletta_EUR.mean())}: la "
+            f"differenza media è di {eur(fl.differenza_EUR.mean())} all'anno (Tabella {pt()}).")
+        righe = ([["Investimento fotovoltaico", eur(k["CAPEX_FV"]), "-"],
+                  ["Investimento batteria", eur(k["CAPEX_BESS"]), "-"]] if c["kwh"] > 0 else [])
+        righe += [["Investimento totale", eur(k["CAPEX"]), "-"],
+                  ["Produzione", mwh(a1.produzione_kWh), mwh(fl.produzione_kWh.mean())],
+                  ["Energia condivisa", mwh(a1.energia_condivisa_kWh), mwh(fl.energia_condivisa_kWh.mean())],
+                  ["Copertura dei consumi", pc(a1.autosufficienza_pct), pc(k["autosufficienza_pct"])],
+                  ["Energia immessa non condivisa", mwh(a1.immissione_kWh), mwh(fl.immissione_kWh.mean())],
+                  ["Flusso di cassa dell'impianto", eur(a1.flusso_EUR), eur(fl.flusso_EUR.mean())],
+                  ["Bolletta dell'energia (stima)", eur(a1.bolletta_EUR), eur(fl.bolletta_EUR.mean())],
+                  ["Differenza impianto - bolletta", eur(a1.differenza_EUR), eur(fl.differenza_EUR.mean())],
+                  ["Tempo di ritorno", "-", f"{_it(k['PbP'], 1)} anni" if ok_pbp else f"oltre {n_anni} anni"],
+                  [f"Valore attuale netto a {n_anni} anni", "-", eur(k["VAN"])]]
+        tabella(f"Risultati principali della configurazione {cfg(c)}",
+                ["Grandezza", f"Primo anno ({anno1})", f"Media {n_anni} anni"], righe, [7.0, 4.2, 4.2])
+
+        # ---- energia nel corso dell'anno
+        titolo(f"{num}.2 L'energia nel corso dell'anno", 2)
+        mm = bil[bil.mese != "TOTALE"].reset_index(drop=True)
+        cop = mm.energia_condivisa_kWh / mm.consumo_kWh
+        imin, imax = int(cop.idxmin()), int(cop.idxmax())
+        m_min = mese_nome(mm.mese[mm.produzione_kWh.idxmin()])
+        m_max = mese_nome(mm.mese[mm.produzione_kWh.idxmax()])
+        deficit = [mese_nome(x) for x, pr, co in zip(mm.mese, mm.produzione_kWh, mm.consumo_kWh) if pr < co]
+        par(f"La Figura {pf()} confronta mese per mese, nel primo anno, i consumi, la produzione del fotovoltaico"
+            + (" e l'energia fornita dalla batteria" if c["kwh"] > 0 else "") + f"; la Tabella {pt()} riporta i valori. "
+            + (f"La produzione supera i consumi in tutti i mesi tranne {_elenco(deficit)}. " if deficit else
+               "La produzione supera i consumi in tutti i mesi. ")
+            + f"La copertura dei consumi va dal {pc(cop.min())} di {mese_nome(mm.mese[imin])} al {pc(cop.max())} di "
+            f"{mese_nome(mm.mese[imax])}."
+            + (f" Nel primo anno la batteria compie {_it(a1.cicli_equivalenti)} cicli completi equivalenti."
+               if c["kwh"] > 0 and "cicli_equivalenti" in fl else ""))
+        figura(c["fig"]["R1_consumi_e_produzione_mensili"], "Consumi, produzione del fotovoltaico"
+               + (" ed energia fornita dalla batteria" if c["kwh"] > 0 else "") + f", mese per mese ({anno1}) - {cfg(c)}")
+        rr = [[mese_breve(x), _it(co / 1000, 1), _it(pr / 1000, 1), _it(ec / 1000, 1), _it(nc / 1000, 1),
+               _it(rt / 1000, 1), pc(ec / co)]
+              for x, co, pr, ec, nc, rt in zip(mm.mese, mm.consumo_kWh, mm.produzione_kWh, mm.energia_condivisa_kWh,
+                                               mm.immissione_kWh, mm.prelievo_kWh)]
+        t = bil[bil.mese == "TOTALE"].iloc[0]
+        rr.append(["Totale", _it(t.consumo_kWh / 1000, 1), _it(t.produzione_kWh / 1000, 1),
+                   _it(t.energia_condivisa_kWh / 1000, 1), _it(t.immissione_kWh / 1000, 1), _it(t.prelievo_kWh / 1000, 1),
+                   pc(t.energia_condivisa_kWh / t.consumo_kWh)])
+        tabella(f"Bilancio mensile dell'energia [MWh], {anno1} - {cfg(c)}",
+                ["Mese", "Consumi", "Produzione", "Energia condivisa", "Immessa non condivisa", "Consumi non coperti",
+                 "Copertura"], rr, [2.2, 2.1, 2.3, 2.5, 2.6, 2.5, 2.2])
+        par(f"La Figura {pf()} mostra la giornata media di ogni mese del primo anno, ora per ora: la linea blu sono i "
+            "consumi, la linea arancione la produzione del fotovoltaico; le aree colorate indicano da dove arriva "
+            "l'energia consumata (direttamente dal fotovoltaico" + (", dalla batteria" if c["kwh"] > 0 else "")
+            + " o dalla rete) e, sotto lo zero, l'energia venduta alla rete. "
+            f"La Figura {pf(2)} ingrandisce due giornate tipiche: {m_min}, il mese con meno sole, e {m_max}, il mese con "
+            "più sole. "
+            + ("Nelle ore centrali il fotovoltaico copre i consumi e carica la batteria, e la produzione che avanza è "
+               "venduta alla rete; dopo il tramonto i consumi sono coperti dalla batteria finché non si scarica, poi "
+               "dalla rete." if c["kwh"] > 0 else
+               "Nelle ore centrali il fotovoltaico copre i consumi e la produzione che avanza è venduta alla rete; nelle "
+               "altre ore i consumi sono coperti dalla rete."))
+        figura(c["fig"].get("01"), f"Giornata media di ogni mese ({anno1}): consumi, produzione del fotovoltaico, "
+               "energia fornita " + ("dalla batteria e " if c["kwh"] > 0 else "") + "dalla rete, energia venduta alla "
+               f"rete (sotto lo zero) - {cfg(c)}")
+        figura(c["fig"].get("R4_giornata_tipica"), f"Giornata tipica di {m_min} e di {m_max} {anno1} - {cfg(c)}")
+        tot = fl[["consumo_kWh", "produzione_kWh", "energia_condivisa_kWh", "immissione_kWh"]].sum()
+        perd = 1 - (tot.energia_condivisa_kWh + tot.immissione_kWh) / tot.produzione_kWh
+        soc_tot = fl.premio_sociale_EUR.sum()
+        par(f"Dell'energia prodotta, il {pc(tot.energia_condivisa_kWh / tot.produzione_kWh)} è condiviso e riceve il "
+            f"premio, il {pc(tot.immissione_kWh / tot.produzione_kWh)} è venduto al solo prezzo di mercato e il "
+            f"{pc(perd)} è perso nei rendimenti " + ("della batteria e " if c["kwh"] > 0 else "") + "delle conversioni."
+            + (f" Una parte dell'energia condivisa supera il {pc(QUOTA_PREMIO_PRODUTTORE, 0)} dell'energia immessa: il "
+               f"premio su questa parte ({eur(soc_tot)} in {n_anni} anni, {eur(soc_tot / n_anni)} all'anno in media) va "
+               "a finalità sociali e non entra nei flussi di cassa." if soc_tot > 1 else ""))
+        figura(c["fig"].get("R2_origine_e_destinazione_energia"), "Consumi coperti con energia condivisa (a sinistra) e "
+               f"destinazione dell'energia prodotta (a destra) nei {n_anni} anni - {cfg(c)}")
+
+        # ---- flussi di cassa e bolletta nel primo anno
+        titolo(f"{num}.3 Flussi di cassa e bolletta nel primo anno", 2)
+        costi1 = a1.costi_EUR
+        par(f"Nel primo anno l'impianto immette in rete {mwh(a1.energia_immessa_totale_kWh)}: "
+            f"{eur(a1.ricavi_immissione_EUR)} di ricavi. "
+            + (f"Il premio sui {mwh(a1.energia_condivisa_kWh)} di energia condivisa vale "
+               f"{eur(a1.incentivo_autoconsumo_EUR)}. " if a1.premio_sociale_EUR < 1 else
+               f"Dei {mwh(a1.energia_condivisa_kWh)} di energia condivisa, {mwh(a1.condivisa_premio_produttore_kWh)} "
+               f"(il {pc(QUOTA_PREMIO_PRODUTTORE, 0)} dell'energia immessa) danno al produttore un premio di "
+               f"{eur(a1.incentivo_autoconsumo_EUR)}; il premio sui restanti {mwh(a1.condivisa_premio_sociale_kWh)} "
+               f"({eur(a1.premio_sociale_EUR)}) va a finalità sociali. ")
+            + (f"L'arbitraggio della batteria vale {eur(a1.arbitraggio_EUR)}. " if abs(a1.arbitraggio_EUR) > 1 else "")
+            + f"Tolti i costi di esercizio, {eur(-costi1)}, il flusso di cassa dell'impianto è di {eur(a1.flusso_EUR)}. "
+            f"Nello stesso anno la bolletta dell'energia è stimata in {eur(a1.bolletta_EUR)} ({mwh(a1.consumo_kWh)} a "
+            f"{_it(a1.bolletta_EUR / a1.consumo_kWh, 3)} €/kWh in media): "
+            + (f"i ricavi dell'impianto la coprono interamente e avanzano {eur(a1.differenza_EUR)}: una somma che "
+               "potrebbe quindi essere destinata al pagamento di una rata di mutuo." if a1.differenza_EUR >= 0 else
+               f"i ricavi dell'impianto ne coprono il {pc(a1.flusso_EUR / a1.bolletta_EUR)} e restano da pagare "
+               f"{eur(-a1.differenza_EUR)}: non avanza quindi alcuna somma per il pagamento di una rata di mutuo, che "
+               "andrebbe ad aggiungersi a questa cifra."))
+        par(f"La Tabella {pt()} mostra l'andamento mese per mese. Il premio dell'anno è ripartito sui mesi in proporzione "
+            f"all'energia condivisa e i costi di esercizio in parti uguali ({eur(-costi1 / 12)} al mese); il premio è "
+            "pagato dal GSE con tempi propri, per cui l'incasso effettivo può essere spostato rispetto al mese di "
+            "produzione.")
+        ven = m.ricavi_vendita_EUR + m.arbitraggio_EUR
+        rr = [[mese_breve(x), _it(a_), _it(b_), _it(cc), _it(f_), _it(-bo), _it(d_)] for x, a_, b_, cc, f_, bo, d_ in
+              zip(m.mese, ven, m.premio_EUR, m.costi_esercizio_EUR, m.flusso_impianto_EUR, m.bolletta_EUR,
+                  m.differenza_EUR)]
+        rr.append(["Totale", _it(ven.sum()), _it(m.premio_EUR.sum()), _it(m.costi_esercizio_EUR.sum()),
+                   _it(m.flusso_impianto_EUR.sum()), _it(-m.bolletta_EUR.sum()), _it(m.differenza_EUR.sum())])
+        tabella(f"Flussi di cassa e bolletta mese per mese [€], {anno1} - {cfg(c)}",
+                ["Mese", "Ricavi vendita", "Premio", "Costi di esercizio", "Flusso impianto", "Bolletta", "Differenza"],
+                rr, [2.0, 2.5, 2.2, 2.5, 2.5, 2.3, 2.4])
+
+        # ---- flussi di cassa e bolletta negli anni
+        titolo(f"{num}.4 Flussi di cassa e bolletta negli anni", 2)
+        par(f"La Tabella {pt()} riporta le stesse voci anno per anno, con la media sui {n_anni} anni. I ricavi variano con "
+            "il meteo dell'anno e risentono del calo di resa dei moduli"
+            + (" e dell'invecchiamento della batteria" if c["kwh"] > 0 else "")
+            + ". La colonna \"Cumulato\" è la somma dei flussi dell'impianto meno l'investimento: quando diventa positiva "
+            "l'investimento è ripagato.")
+        ven_a = fl.ricavi_immissione_EUR + fl.arbitraggio_EUR
+        rr = [[str(int(a_)), _it(v_), _it(p_), _it(c_), _it(f_), _it(-b_), _it(d_), _it(cu)] for a_, v_, p_, c_, f_, b_, d_, cu
+              in zip(fl.anno, ven_a, fl.incentivo_autoconsumo_EUR, fl.costi_EUR, fl.flusso_EUR, fl.bolletta_EUR,
+                     fl.differenza_EUR, fl.cumulato_EUR)]
+        rr.append(["Media", _it(ven_a.mean()), _it(fl.incentivo_autoconsumo_EUR.mean()), _it(fl.costi_EUR.mean()),
+                   _it(fl.flusso_EUR.mean()), _it(-fl.bolletta_EUR.mean()), _it(fl.differenza_EUR.mean()), "-"])
+        tabella(f"Flussi di cassa e bolletta anno per anno [€] - {cfg(c)} (investimento di {eur(k['CAPEX'])} compreso "
+                "nel cumulato)", ["Anno", "Ricavi vendita", "Premio", "Costi di esercizio", "Flusso impianto",
+                                   "Bolletta", "Differenza", "Cumulato"], rr, [1.5, 2.15, 1.95, 2.15, 2.15, 2.0, 2.15, 2.25])
+        figura(grafico_flussi_annui(c, os.path.join(dirc, "R11_flussi_annui_e_bolletta.png")),
+               f"Flusso di cassa dell'impianto, bolletta dell'energia e loro differenza, anno per anno - {cfg(c)}")
+        par(f"La Figura {pf()} mostra come rientra l'investimento: la linea continua è il guadagno cumulato, quella "
+            f"tratteggiata tiene conto del valore del denaro nel tempo. Dopo {n_anni} anni, l'impianto "
+            + (f"ha restituito l'investimento e generato altri {eur(fl.cumulato_EUR.iloc[-1])}; riportati al valore di "
+               f"oggi sono {eur(k['VAN'])}, il valore attuale netto." if fl.cumulato_EUR.iloc[-1] >= 0 else
+               f"non ha ancora restituito l'investimento: mancano {eur(-fl.cumulato_EUR.iloc[-1])}."))
+        figura(c["fig"].get("R6_rientro_investimento"), "Flusso di cassa cumulato dell'impianto, al netto "
+               f"dell'investimento: l'investimento è ripagato quando la linea supera lo zero - {cfg(c)}")
+
+        # ---- superficie
+        titolo(f"{num}.5 Superficie necessaria", 2)
+        sup, beta, hs = stima_superficie(c["kwp"], A["lat"])
+        dcampo = os.path.join(rel["cartella"], f"campo_{c['kwp']:g}kWp")
+        figs_campo = disegna_campo(sup, beta, hs, dcampo) or {}
+        if c is C[0]:
+            par(f"I moduli sono montati a terra su strutture fisse da {MODULI_IN_ALTEZZA} moduli in "
+                f"{'verticale' if str(DISPOSIZIONE_MODULI).lower().startswith('vert') else 'orizzontale'} per "
+                f"{MODULI_PER_STRUTTURA} affiancati, inclinate di {beta:g}° verso sud. Il passo tra le file evita "
+                "l'ombreggiamento reciproco a mezzogiorno del 21 dicembre, quando il sole è più basso "
+                f"({_it(hs, 1)}° sull'orizzonte); al terreno occupato si aggiunge il "
+                f"{_it(100 * (FATTORE_AREA_TERRA - 1))}% per viabilità, recinzione, cabine e fasce di rispetto. La "
+                f"Tabella {pt()} riporta moduli e superficie per {_n_parola(len(sup))} potenze di modulo"
+                + ("; l'area della batteria va aggiunta e dipende da capacità e costruttore." if c["kwh"] > 0 else "."))
+        else:
+            par(f"Con la stessa metodologia esposta al paragrafo {C[0]['num']}.5 si ricavano i valori della Tabella {pt()}"
+                + ("; l'area della batteria va aggiunta e dipende da capacità e costruttore." if c["kwh"] > 0 else "."))
+        rr = [[f"{int(x.potenza_modulo_W)} W", _it(x.numero_moduli), f"{_it(x.strutture)} in {_it(x.file)} file",
+               f"{_it(x.larghezza_campo_m)} x {_it(x.profondita_campo_m)} m",
+               f"{_it(x.terreno_a_terra_m2)} m² ({_it(x.terreno_a_terra_m2 / 1e4, 2)} ha)"] for x in sup.itertuples()]
+        t_sup = tabella(f"Numero di moduli e superficie necessaria per {_it(c['kwp'])} kWp",
+                        ["Modulo", "N. moduli", "Strutture", "Ingombro del campo", "Terreno a terra"], rr,
+                        [2.2, 2.4, 3.4, 3.6, 4.4])
+        if c["kwp"] in campi:
+            c0, t0 = campi[c["kwp"]]
+            ha = sup.terreno_a_terra_m2.values / 1e4
+            i_min, i_max = int(ha.argmin()), int(ha.argmax())
+            par(f"La potenza è la stessa della configurazione {c0['n']}, quindi moduli e superficie coincidono con quelli "
+                f"della Tabella {t0}: il terreno necessario va da {_it(ha[i_min], 2)} ha con i moduli da "
+                f"{int(sup.potenza_modulo_W.iloc[i_min])} W a {_it(ha[i_max], 2)} ha con quelli da "
+                f"{int(sup.potenza_modulo_W.iloc[i_max])} W.")
+        else:
+            campi[c["kwp"]] = (c, t_sup)
+        gruppi = {}
+        for x in sup.itertuples():
+            gruppi.setdefault(round(float(x.passo_file_m), 1), []).append(str(int(x.potenza_modulo_W)))
+        voci_p = list(gruppi.items())
+        passi = (f"{_it(voci_p[0][0], 1)} m" if len(voci_p) == 1 else
+                 f"{_it(voci_p[0][0], 1)} m con i moduli da {_elenco(voci_p[0][1])} W, " + ", ".join(
+                     f"{_it(p_, 1)} m con quelli da {_elenco(ws)} W" for p_, ws in voci_p[1:]))
+        piante = [(figs_campo.get(f"R9_pianta_campo_{x.potenza_modulo_W}W") or
+                   os.path.join(dcampo, f"R9_pianta_campo_{int(x.potenza_modulo_W)}W.png"),
+                   f"Pianta del campo da {_it(c['kwp'])} kWp con moduli da {int(x.potenza_modulo_W)} W: "
+                   f"{_it(x.numero_moduli)} moduli su {_it(x.strutture)} strutture in {_it(x.file)} file")
+                  for x in sup.itertuples()]
+        n_p = len(piante)
+        par(f"La Figura {pf()} mostra la sezione di due file consecutive: il passo tra le file ({passi}) fa sì che il "
+            "raggio di sole più basso dell'anno sfiori il bordo superiore di una fila e arrivi al bordo inferiore della "
+            "successiva. " + (f"Le Figure {_elenco([str(pf(2 + j)) for j in range(n_p)])} riportano" if n_p > 1 else
+                              f"La Figura {pf(2)} riporta")
+            + f" la pianta del campo per le {_n_parola(n_p)} potenze di modulo, con le dimensioni d'ingombro.")
+        figura(figs_campo.get("R8_sezione_file") or os.path.join(dcampo, "R8_sezione_file.png"),
+               f"Sezione di due file consecutive e passo tra le file per le {_n_parola(n_p)} potenze di modulo - "
+               f"{_it(c['kwp'])} kWp")
+        for j in range(0, n_p, 2):
+            if j + 1 < n_p:
+                figure_affiancate(piante[j:j + 2])
+            else:
+                figura(*piante[j], frazione=0.5)
+
+    # ============================================================== CONFRONTO E CONCLUSIONI
+    num = 4 + nC
+    titolo(f"{num}. Confronto tra le {parola} configurazioni e conclusioni" if nC > 1 else f"{num}. Conclusioni",
+           pagina=True)
+    if nC > 1:
+        par(f"La Tabella {pt()} e la Figura {pf()} mettono a confronto le {parola} configurazioni (valori medi sui "
+            f"{n_anni} anni).")
+        voci = [("Investimento", lambda c: eur(c["k"]["CAPEX"])),
+                ("Copertura dei consumi", lambda c: pc(c["k"]["autosufficienza_pct"])),
+                ("Produzione [MWh/anno]", lambda c: _it(c["fl"].produzione_kWh.mean() / 1000, 1)),
+                ("Energia condivisa [MWh/anno]", lambda c: _it(c["fl"].energia_condivisa_kWh.mean() / 1000, 1)),
+                ("Flusso di cassa dell'impianto [€/anno]", lambda c: _it(c["fl"].flusso_EUR.mean())),
+                ("Bolletta dell'energia [€/anno]", lambda c: _it(c["fl"].bolletta_EUR.mean())),
+                ("Differenza impianto - bolletta [€/anno]", lambda c: _it(c["fl"].differenza_EUR.mean())),
+                ("Tempo di ritorno [anni]", lambda c: _it(c["k"]["PbP"], 1) if not np.isnan(c["k"]["PbP"]) else "-"),
+                (f"Valore attuale netto a {n_anni} anni", lambda c: eur(c["k"]["VAN"]))]
+        lc = min(3.5, 11.0 / nC)
+        tabella(f"Confronto tra le {parola} configurazioni (valori medi sui {n_anni} anni)",
+                ["Grandezza"] + [f"Config. {c['n']}\n{cfg(c)}" for c in C], [[x] + [f(c) for c in C] for x, f in voci],
+                [16.6 - lc * nC] + [lc] * nC)
+        figura(FG.get("G4_confronto"), f"Confronto tra le {parola} configurazioni")
+        pbp = min(C, key=lambda c: c["k"]["PbP"] if not np.isnan(c["k"]["PbP"]) else 1e9)
+        copm = max(C, key=lambda c: c["k"]["autosufficienza_pct"])
+        vv = sorted(C, key=lambda c: -c["k"]["VAN"])
+        con = [f"La configurazione {copm['n']} ({cfg(copm)}) copre la quota più alta dei consumi, con il "
+               f"{pc(copm['k']['autosufficienza_pct'])} in media sui {n_anni} anni."]
+        if vv[0]["k"]["VAN"] > 0 and (vv[0]["k"]["VAN"] - vv[1]["k"]["VAN"]) / vv[0]["k"]["VAN"] < 0.03:
+            con.append(f"Le configurazioni {vv[0]['n']} e {vv[1]['n']} hanno in pratica lo stesso valore attuale netto "
+                       f"({eur(vv[0]['k']['VAN'])} e {eur(vv[1]['k']['VAN'])}, una differenza di circa "
+                       f"{pc((vv[0]['k']['VAN'] - vv[1]['k']['VAN']) / vv[0]['k']['VAN'], 0)}): piccole variazioni "
+                       "delle ipotesi di costo possono invertirne l'ordine.")
+        elif vv[0] is copm:
+            con[0] = con[0][:-1] + f", ed è anche quella con il valore attuale netto più alto ({eur(vv[0]['k']['VAN'])})."
+        else:
+            con.append(f"La configurazione {vv[0]['n']} ({cfg(vv[0])}) ha il valore attuale netto più alto, "
+                       f"{eur(vv[0]['k']['VAN'])}.")
+        if not np.isnan(pbp["k"]["PbP"]):
+            con.append(f"La configurazione {pbp['n']} ({cfg(pbp)}) ha il tempo di ritorno più breve, "
+                       f"{_it(pbp['k']['PbP'], 1)} anni.")
+        par(" ".join(con))
+
+        def varia(a, b):
+            return (f"costa {eur(b['k']['CAPEX'] - a['k']['CAPEX'])} in più, aumenta la copertura dei consumi di "
+                    f"{_it(100 * (b['k']['autosufficienza_pct'] - a['k']['autosufficienza_pct']), 1)} punti percentuali "
+                    f"e {'aumenta' if b['k']['VAN'] >= a['k']['VAN'] else 'riduce'} il valore attuale netto di "
+                    f"{eur(abs(b['k']['VAN'] - a['k']['VAN']))}; il tempo di ritorno passa da {_it(a['k']['PbP'], 1)} a "
+                    f"{_it(b['k']['PbP'], 1)} anni.")
+        for a, b in [(x, y) for x in C for y in C if x["kwp"] == y["kwp"] and x["kwh"] < y["kwh"]]:
+            par(f"A parità di fotovoltaico ({_it(a['kwp'])} kWp), passare da {_it(a['kwh'])} a {_it(b['kwh'])} kWh di "
+                "batteria " + varia(a, b))
+        for a, b in [(x, y) for x in C for y in C if x["kwh"] == y["kwh"] and x["kwp"] < y["kwp"]]:
+            par(f"A parità di batteria ({_it(a['kwh'])} kWh), passare da {_it(a['kwp'])} a {_it(b['kwp'])} kWp di "
+                "fotovoltaico " + varia(a, b))
+    righe_cassa = []
+    for c in C:
+        fl = c["fl"]
+        d1, dm = fl.differenza_EUR.iloc[0], fl.differenza_EUR.mean()
+        righe_cassa.append((f"con la configurazione {c['n']} " if nC > 1 else "")
+                           + f"i ricavi dell'impianto coprono il {pc(fl.flusso_EUR.mean() / fl.bolletta_EUR.mean(), 0)} "
+                           f"della bolletta in media ({'avanzano' if dm >= 0 else 'restano da pagare'} {eur(abs(dm))} "
+                           f"all'anno; nel primo anno {'avanzano' if d1 >= 0 else 'restano da pagare'} {eur(abs(d1))})")
+    cala = all(c["fl"].differenza_EUR.iloc[-1] < c["fl"].differenza_EUR.iloc[0] for c in C)
+    par("Quanto alla cassa del committente, che senza impianto pagherebbe per intero una bolletta stimata in "
+        f"{eur(C[0]['fl'].bolletta_EUR.iloc[0])} nel primo anno e {eur(C[0]['fl'].bolletta_EUR.mean())} all'anno in "
+        "media: " + "; ".join(righe_cassa) + ". "
+        + ("Negli anni la differenza si riduce, perché la bolletta cresce con i prezzi dell'energia mentre il premio "
+           "sull'energia condivisa resta fisso e la produzione cala lentamente. " if cala and VARIAZIONE_PREZZO_ACQUISTO
+           else "")
+        + "La rata dell'eventuale finanziamento si aggiungerà come uscita negli anni di rimborso e sarà valutata quando "
+        "ne saranno note le condizioni.")
+
+    # ============================================================== IPERAMMORTAMENTO
+    if IPERAMMORTAMENTO:
+        I = iperammortamento(C, fabb_anno, prod_media)
+        R = I["righe"]
+        lett = "b" if I["col"] == 1 else "c"
+        kmax = math.floor(I["kwp_max"] / 10) * 10
+        split = [x for x in R if not x["intero"]]
+        par((f"Le {parola} configurazioni possono" if nC > 1 else "La configurazione può") + " inoltre beneficiare "
+            + ("in parte " if split else "") + f"dell'iperammortamento (capitolo {num + 1})"
+            + (f": con i consumi attuali si possono agevolare al massimo circa {_it(kmax)} kWp di fotovoltaico, insieme "
+               "alla batteria, ad esempio dividendo il campo in due sezioni" if split else "") + ". Il risparmio "
+            "d'imposta che ne deriva non è compreso nei risultati economici riportati sopra.")
+
+        titolo(f"{num + 1}. Possibile accesso all'iperammortamento", pagina=True)
+        titolo(f"{num + 1}.1 La misura", 2)
+        par("La Legge di Bilancio 2026 (legge 199/2025, articolo 1, commi 427-436) ha introdotto l'iperammortamento: per "
+            "gli investimenti in beni strumentali nuovi effettuati dal 1° gennaio 2026 al 30 settembre 2028, il costo del "
+            "bene è maggiorato ai fini del calcolo degli ammortamenti fiscali. Tra i beni ammessi rientrano gli impianti "
+            "per l'autoproduzione di energia da fonti rinnovabili destinata all'autoconsumo, anche a distanza, compresi "
+            "i sistemi di accumulo. Le regole operative sono fissate dal decreto interministeriale MIMIT-MEF del 7 "
+            "maggio 2026, il cui articolo 8 riguarda proprio gli impianti da fonti rinnovabili.")
+        par("Per la parte di investimento fino a 2,5 milioni di euro la maggiorazione è del 180%. In pratica l'impresa, "
+            "oltre al costo dell'impianto, deduce dal reddito un ulteriore 180% del costo agevolabile: con l'IRES al "
+            f"{_num(IPER_ALIQUOTA_IRES * 100, 0, 1)}% il risparmio d'imposta vale il "
+            f"{_num(180 * IPER_ALIQUOTA_IRES, 0, 1)}% del costo agevolabile. Il beneficio vale solo ai fini delle imposte "
+            "sui redditi, si recupera negli anni dell'ammortamento fiscale dell'impianto e richiede che l'impresa abbia "
+            "un reddito imponibile sufficiente.")
+        titolo(f"{num + 1}.2 I requisiti dell'articolo 8", 2)
+        punto("moduli, inverter e strutture (gruppi di generazione), trasformatori e misuratori, servizi ausiliari e "
+              "sistemi di accumulo asserviti all'impianto. La batteria è agevolabile solo insieme al nuovo impianto "
+              "fotovoltaico a cui è collegata, non da sola;", "Beni ammessi: ")
+        punto("nell'autoconsumo a distanza (articolo 30, comma 1, lettera a), numero 2, del d.lgs. 199/2021) è "
+              "sufficiente che l'impianto si trovi nella stessa zona di mercato delle utenze "
+              f"({ZONA_MERCATO}), da verificare per tutti i punti di prelievo;", "Ubicazione: ")
+        punto("sono ammessi solo i moduli iscritti nel registro ENEA alle lettere b) e c) dell'articolo 12 del "
+              "decreto-legge 181/2023: celle prodotte nell'Unione europea con efficienza di cella almeno del 23,5% "
+              "(lettera b), oppure celle bifacciali a eterogiunzione o tandem prodotte nell'Unione europea con "
+              "efficienza di cella almeno del 24% (lettera c). "
+              + (IPER_NOTA_MODULI.strip() + " " if IPER_NOTA_MODULI else "") + "Il vincolo non riguarda inverter e "
+              "batteria;", "Moduli fotovoltaici: ")
+        punto("la producibilità massima attesa dell'impianto non può superare il 105% del fabbisogno energetico della "
+              "struttura produttiva, calcolato sui consumi medi annui dell'esercizio precedente; secondo l'Allegato 1 al "
+              "decreto, nel fabbisogno rientrano anche gli eventuali consumi termici (ad esempio gas o gasolio) "
+              "convertiti in energia elettrica equivalente;", "Dimensionamento: ")
+        fasce = sorted({_iper_fascia(IPER_MASSIMALI_FV, x["sez"]) for x in R}, key=lambda f: f[0])
+        inizio = lambda f: ([0] + [x[0] for x in IPER_MASSIMALI_FV])[IPER_MASSIMALI_FV.index(f)]
+        desc_f = _elenco([(f"tra {_it(inizio(f))} e {_it(f[0])} kW" if f[0] < 1e11 else f"oltre {_it(inizio(f))} kW")
+                          + f" è al massimo di {_it(f[I['col']])} €/kW" for f in fasce])
+        alfe = sorted({x["alfa"] for x in R})
+        alfe_t = _elenco([_num(a_, 1, 1) for a_ in alfe], "o")
+        punto(f"per il fotovoltaico con moduli di lettera {lett}) il costo agevolabile {desc_f}; il costo agevolabile "
+              f"della batteria non può superare {alfe_t} volte quello del fotovoltaico (coefficiente α). La parte di "
+              "spesa che eccede questi limiti non è maggiorata;", "Costi massimi (Allegato 1): ")
+        punto("perizia tecnica asseverata di un ingegnere o perito industriale iscritto all'albo (o di un ente di "
+              "certificazione accreditato), che attesta le caratteristiche dell'impianto e il rispetto dell'articolo 8, "
+              "e certificazione contabile di un revisore legale delle spese sostenute. Al GSE vanno inviate la "
+              "comunicazione preventiva, la comunicazione di conferma entro 60 giorni dall'esito positivo (con il "
+              "pagamento di almeno il 20% del costo come acconto) e la comunicazione di completamento entro il 15 "
+              "novembre 2028. I lavori, comprese le opere di misura e di connessione alla rete, devono essere conclusi "
+              "entro il 30 settembre 2028 e l'impianto deve essere entrato in funzione.", "Adempimenti: ")
+
+        titolo(f"{num + 1}.3 Cosa comporta per il committente", 2)
+        marg = (f", ma il margine della sezione agevolata ({pc(split[0]['prod_sez'] / fabb_anno, 0)} dei consumi contro "
+                "il limite del 105%) lascia spazio a eventuali scostamenti" if split else "")
+        uniche = sorted({x["c"]["kwp"] for x in R}, reverse=True)
+        par(("Il vincolo più stringente è il dimensionamento. " if split else "")
+            + "Il fabbisogno è assunto pari ai consumi misurati dal "
+            f"{st.index[0]:%d/%m/%Y} al {st.index[-1]:%d/%m/%Y}; il valore andrà confermato sull'esercizio precedente "
+            f"all'investimento{marg}. Con i consumi misurati ({mwh(fabb_anno)} all'anno) il limite del 105% corrisponde a "
+            f"una producibilità di {mwh(I['lim'])} all'anno, cioè a circa {_it(kmax)} kWp di fotovoltaico con la "
+            f"producibilità del sito ({_it(prod_media)} kWh/kWp). Per la verifica si usa la producibilità attesa stimata "
+            "con PVGIS, più alta e quindi più prudente della produzione simulata nei capitoli precedenti, che tiene conto "
+            "anche del calo di resa dei moduli. "
+            + (f"Nessuna delle {parola} configurazioni, presa per intero, lo rispetta: " if len(split) == nC and nC > 1
+               else "")
+            + "; ".join(f"{_it(p_)} kWp producono circa {mwh(prod_media * p_, 0)} all'anno "
+                        f"({pc(prod_media * p_ / fabb_anno, 0)} dei consumi)" for p_ in uniche) + ".")
+        con_b = [x for x in R if x["c"]["kwh"] > 0]
+        sopra = [x for x in R if x["fv_sez"] > x["fv_max"]]
+        ekwp_u = {}
+        for x in R:
+            ekwp_u.setdefault(x["c"]["kwp"], x["ekwp"])
+        testo = ""
+        if con_b:
+            kwh_u = sorted({x["c"]["kwh"] for x in con_b}, reverse=True)
+            tutte = all(x["c"]["k"]["CAPEX_BESS"] <= x["b_max"] for x in con_b)
+            testo += (("La batteria, invece, rientra senza difficoltà: " if tutte else "Per la batteria: ")
+                      + f"il suo costo agevolabile può arrivare a {alfe_t} volte quello del fotovoltaico agevolato, e "
+                      + ("sia " + " sia ".join(f"{_it(x)} kWh" for x in kwh_u) if len(kwh_u) > 1 else f"{_it(kwh_u[0])} kWh")
+                      + (" costano meno di questa soglia. " if tutte else ": la parte oltre la soglia non è maggiorata. "))
+        testo += (("Anche il costo del fotovoltaico rientra" if not sopra else "Il costo del fotovoltaico va confrontato")
+                  + f" con il massimale previsto per i moduli di lettera {lett}): "
+                  + _elenco([f"{_it(e_)} €/kWp per l'impianto da {_it(p_)} kWp" for p_, e_ in ekwp_u.items()]) + ". "
+                  + "".join(f"Nella configurazione {x['c']['n']} il costo supera il massimale e la parte eccedente "
+                            f"({eur(x['fv_sez'] - x['fv_max'])}) non è maggiorata. " for x in sopra)
+                  + f"I costi usati in questa relazione non tengono però conto del maggior prezzo dei moduli di lettera "
+                  f"{lett}), che va chiesto al fornitore.")
+        par(testo.replace("rientra con il massimale", "rientra nel massimale"))
+
+        sezioni = sorted({x["sez"] for x in split})
+        sez_t = _elenco([_it(s_) for s_ in sezioni])
+        titolo(f"{num + 1}.4 " + ((f"Le {parola} configurazioni" if nC > 1 else "La configurazione")
+                                  + f" con una sezione agevolata da {sez_t} kWp" if split else
+                                  "Beneficio fiscale per configurazione"), 2)
+        if split:
+            fuori = _elenco([f"{_it(x['kwp_no'])} kWp nella configurazione {x['c']['n']}" for x in split])
+            par((f"Per tutte e {parola} le configurazioni il ragionamento è lo stesso: " if len(split) == nC and nC > 1
+                 else "") + f"il fotovoltaico si divide in due sezioni, distinte per inverter e misura. La prima, da "
+                f"{sez_t} kWp, insieme a tutta la batteria, va in iperammortamento; la seconda ({fuori}) resta fuori. La "
+                f"sezione agevolata produce circa {mwh(split[0]['prod_sez'], 0)} all'anno, il "
+                f"{pc(split[0]['prod_sez'] / fabb_anno, 0)} dei consumi, entro il limite del 105%. "
+                + "".join(f"La configurazione {x['c']['n']} rispetta il limite anche per intero e va in "
+                          "iperammortamento senza divisioni. " for x in R if x["intero"])
+                + f"La Tabella {pt()} riporta il calcolo.")
+        else:
+            par(f"Tutte le configurazioni rispettano il limite per intero. La Tabella {pt()} riporta il calcolo.")
+        righe = [
+            ["A) Fotovoltaico agevolato"] + [f"{eur(x['fv_sez'])}\n({_it(x['sez'])} kWp, {_it(x['ekwp'])} €/kWp)"
+                                             for x in R],
+            [f"Massimale fotovoltaico (lettera {lett})"] + [eur(x["fv_max"]) for x in R],
+            ["Fotovoltaico agevolabile"] + [eur(x["fv_ag"]) for x in R],
+            ["B) Batteria"] + [f"{eur(x['c']['k']['CAPEX_BESS'])}\n({_it(x['c']['kwh'])} kWh)" for x in R],
+            ["Massimale batteria (α x fotovoltaico agevolabile)"] + [eur(x["b_max"]) for x in R],
+            ["Costo agevolabile totale (A+B)"] + [eur(x["ag"]) for x in R],
+            ["Maggiorazione (deduzione aggiuntiva dal reddito)"] + [eur(x["magg"]) for x in R],
+            [f"Risparmio IRES ({_num(IPER_ALIQUOTA_IRES * 100, 0, 1)}%), negli anni di ammortamento"]
+            + [eur(x["risp"]) for x in R],
+            ["Fotovoltaico non agevolato"] + [f"{eur(x['fv_no'])}\n({_it(x['kwp_no'])} kWp)" if x["kwp_no"] > 0 else "-"
+                                              for x in R],
+            ["Investimento totale"] + [eur(x["c"]["k"]["CAPEX"]) for x in R],
+            ["Investimento al netto del risparmio IRES"] + [eur(x["c"]["k"]["CAPEX"] - x["risp"]) for x in R],
+            ["Risparmio rispetto all'investimento totale"] + [pc(x["risp"] / x["c"]["k"]["CAPEX"], 0) for x in R]]
+        lc = min(3.4, 11.0 / nC)
+        tabella(("Iperammortamento " + (f"delle {parola} configurazioni" if nC > 1 else "della configurazione")
+                 + (f" con una sezione agevolata da {sez_t} kWp" if split else "")),
+                ["Voce"] + [f"Config. {x['c']['n']}\n{cfg(x['c'])}" for x in R], righe, [16.6 - lc * nC] + [lc] * nC)
+        rs = [x["risp"] for x in R]
+        par((f"Il risparmio d'imposta va da circa {eur(round(min(rs), -3))} a circa {eur(round(max(rs), -3))}. "
+             if nC > 1 and round(min(rs), -3) != round(max(rs), -3) else
+             f"Il risparmio d'imposta è di circa {eur(round(max(rs), -3))}. ")
+            + "È un risparmio fiscale: riduce le imposte che il committente paga negli anni di ammortamento, ma non cambia "
+            "i flussi di cassa dell'impianto (vendita dell'energia, premio sull'energia condivisa e costi di esercizio). "
+            "Per questo flussi di cassa, tempo di ritorno e valore attuale netto dei capitoli precedenti restano quelli "
+            "riportati, e il risparmio fiscale si aggiunge a essi.")
+        titolo(f"{num + 1}.5 Limiti e verifiche", 2)
+        punto(f"i moduli {'della sezione agevolata ' if split else ''}devono essere di lettera {lett}) del registro ENEA ("
+              + ("celle prodotte nell'Unione europea, efficienza di cella almeno del 23,5%" if lett == "b" else
+                 "celle bifacciali a eterogiunzione o tandem prodotte nell'Unione europea, efficienza di cella almeno "
+                 "del 24%") + "). Sono prodotti da pochissimi fornitori, costano più dei moduli considerati in questa "
+              "relazione e la disponibilità va verificata;", "Moduli: ")
+        if split:
+            punto("le due sezioni devono essere distinte e documentabili (inverter e misura propri), e la perizia "
+                  "asseverata deve confermare che la batteria è asservita e proporzionata alla sezione agevolata;",
+                  "Sezioni e batteria: ")
+        punto("la compatibilità dell'iperammortamento con il premio sull'energia condivisa non è chiarita in modo "
+              "espresso dalle norme e va verificata con il GSE e con il consulente fiscale;",
+              "Premio sull'energia condivisa: ")
+        punto("il beneficio si ottiene solo se il committente ha reddito imponibile sufficiente negli anni di "
+              "ammortamento;", "Capienza fiscale: ")
+        punto(f"i tempi di consegna del materiale, in particolare dei moduli di lettera {lett}), prodotti da pochi "
+              "fornitori, sono molto lunghi e vanno confrontati con le scadenze della misura: lavori conclusi entro il 30 "
+              "settembre 2028 e comunicazione di completamento entro il 15 novembre 2028.", "Tempi di consegna: ")
+        rel["iper"] = I
+
+    _scrivi_docx(blocchi, path)
+    print(f"   Relazione per configurazioni: {path} ({NF[0]} figure, {NT[0]} tabelle)")
+    return path
+
+
+# #####################################################################################
 #  14. SUPERFICIE NECESSARIA ED EMISSIONI EVITATE
 # #####################################################################################
 # Superficie: per ogni potenza di modulo in POTENZE_MODULI si calcola il numero di moduli per la potenza FV indicata.
@@ -5465,6 +6374,14 @@ def main():
     # 6-9. griglia, ottimo, grafici per le due analisi
     fv_list = griglia(FV_MIN_KWP, FV_MAX_KWP, FV_PASSO_KWP)
     bess_list = griglia(BESS_MIN_KWH, BESS_MAX_KWH, BESS_PASSO_KWH) if CON_BESS else [0]
+    if GENERA_RELAZIONE and relazione_per_configurazioni():
+        # configurazioni già scelte: la griglia serve solo al quadro generale, si riduce alle loro taglie
+        voci = [_voce_relazione(v) for v in RELAZIONE_CONFRONTO]
+        voci = [v for v in voci if isinstance(v, tuple)]
+        if voci:
+            fv_list = sorted({v[0] for v in voci})
+            bess_list = sorted({v[1] for v in voci}) if CON_BESS else [0]
+            print(f"   Relazione per configurazioni: griglia ridotta a FV {fv_list} kWp x BESS {bess_list} kWh")
     A20 = analizza(sc20, fv_list, bess_list, f"Simulazione {VITA_UTILE} anni (bootstrap)",
                    os.path.join(CARTELLA_LANCIO, "grafici_20anni"))
     ACL = analizza(sccl, fv_list, bess_list,
@@ -5492,7 +6409,10 @@ def main():
     if GENERA_RELAZIONE:
         if GENERA_RELAZIONE_ANNO_CLIENTE:
             scrivi_relazione_anno_cliente(ACL, os.path.join(CARTELLA_LANCIO, "relazione_anno_cliente_FV_BESS.docx"))
-        scrivi_relazione(A20, os.path.join(CARTELLA_LANCIO, "relazione_20anni_FV_BESS.docx"))
+        if relazione_per_configurazioni():
+            scrivi_relazione_configurazioni(A20, os.path.join(CARTELLA_LANCIO, "relazione_configurazioni_FV_BESS.docx"))
+        else:
+            scrivi_relazione(A20, os.path.join(CARTELLA_LANCIO, "relazione_20anni_FV_BESS.docx"))
     if GENERA_BUSINESS_PLAN:
         scrivi_business_plan(A20, os.path.join(CARTELLA_LANCIO, "business_plan_FV_BESS.docx"))
     print(f"\nSito: {sito}\nFatto in {time.time() - t0:.0f} s. Risultati in '{CARTELLA_LANCIO}'.")

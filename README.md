@@ -1,6 +1,6 @@
 # Simulatore FV + BESS - applicazione web
 
-Interfaccia a schede (menu a tendina, interruttori, campi numerici) per il simulatore `simulatore_fv_bess.py` (rev8). Funziona dal browser, quindi anche da telefono: il calcolo gira su un server, sul telefono non serve codice.
+Interfaccia a schede (menu a tendina, interruttori, campi numerici) per il simulatore `simulatore_fv_bess.py` (rev10). Funziona dal browser, quindi anche da telefono: il calcolo gira su un server, sul telefono non serve codice.
 Alla fine scarichi relazione e business plan in PDF e Word, l'Excel dei risultati e l'output della console.
 
 ## File
@@ -25,6 +25,19 @@ Serve Python 3.10+ (consigliato un ambiente conda/venv dove si può usare pip) e
     streamlit run app.py --server.address 0.0.0.0 --server.port 8501
 Dal telefono, collegato alla stessa rete Wi-Fi, apri `http://IP-DEL-PC:8501`. Per usarla anche fuori sede serve una VPN
 (o un servizio come Tailscale): non esporre la porta direttamente su Internet. Password: variabile d'ambiente `SIM_PASSWORD`.
+
+## Novità rev10
+- **Che relazione ti serve?** (sezione 6): «Configurazioni già scelte» scrive la relazione per configurazioni decise
+  con il cliente (es. `500+800; 350+800; 500+450`): un capitolo per configurazione con energia, giornata media e tipica,
+  flussi di cassa del primo anno mese per mese e di tutti gli anni con la media, bolletta e differenza, superficie e
+  piante del campo, poi confronto e conclusioni. La griglia FV x BESS viene ridotta da sola a quelle taglie (pochi
+  secondi). Solo autoconsumo a distanza.
+- Capitolo facoltativo sull'**iperammortamento** (L. 199/2025, DI 7/5/2026 art. 8): moduli di lettera b) o c), sezione
+  agevolata automatica o in kWp, aliquota IRES.
+- **Crescita dei consumi**: nuova scelta «Nessuna crescita» (predefinita); si mostra solo il valore della modalità scelta.
+- Componenti del prezzo di acquisto aggiornate dalle bollette Axpo; inflazione predefinita 1,8% su vendita, bolletta e
+  costi di esercizio.
+- Excel: fogli `Flussi_mese_<n>` e `Flussi_anno_<n>` con bolletta, differenza e colonna vuota per la rata del mutuo.
 
 ## Uso
 - **Salva per ora**: salva i dati inseriti, anche se incompleti, compresi i file caricati. La bozza si riprende da
