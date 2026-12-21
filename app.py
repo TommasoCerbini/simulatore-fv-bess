@@ -117,6 +117,11 @@ def nin(n, label, default, **kw):
     return reg(n, st.number_input(label, value=_tipo(v(n, default), default), key=k(n), **kw))
 
 
+def nin_col(col, n, label, default, **kw):
+    with col:
+        return nin(n, label, default, **kw)
+
+
 def txt(n, label, default="", area=False, **kw):
     f = st.text_area if area else st.text_input
     return reg(n, f(label, value=str(v(n, default) or ""), key=k(n), **kw))
@@ -396,41 +401,96 @@ def _coppie(testo, nome):
     return out
 
 
+TIPI_RELAZIONE = {"ottimi": "🔍 Cerca la configurazione migliore (griglia e ottimi)",
+                  "configurazioni": "✅ Configurazioni già scelte (flussi di cassa, bolletta, iperammortamento)"}
 errori_rel = []
 with st.container(border=True):
     st.subheader("6 · Relazione")
     P["NOME_SIMULAZIONE"] = txt("nome_sim", "Nome della simulazione (per ritrovarla nell'archivio)", "",
                                 placeholder="es. Cortona griglia completa")
-    st.caption("La relazione presenta tutti gli ottimi, poi confronta da 2 a 4 configurazioni (A, B, C, D nell'ordine "
-               "scelto) e ne analizza alcune nel dettaglio. Se due voci portano alla stessa configurazione, compare una volta.")
-    def_c = [x for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, str) and x in VOCI_RELAZIONE]
-    man_def = "; ".join(f"{x[0]:g}+{x[1]:g}" for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, (list, tuple)))
-    scelte = reg("scelte", st.multiselect("Configurazioni da confrontare, per obiettivo", list(VOCI_RELAZIONE),
-                                          default=[x for x in v("scelte", def_c) if x in VOCI_RELAZIONE],
-                                          format_func=VOCI_RELAZIONE.get, max_selections=4, key=k("scelte")))
-    manuali = _coppie(txt("manuali", "Configurazioni precise da aggiungere al confronto (kWp+kWh, separate da ;)", man_def,
-                          placeholder="400+800; 390+720", help="Vengono simulate anche se sono fuori dalla griglia."),
-                      "Confronto")
-    confronto = scelte + manuali
-    etich = [VOCI_RELAZIONE[x] if isinstance(x, str) else f"{x[0]:g} kWp + {x[1]:g} kWh" for x in confronto]
-    def_d = [i for i, x in enumerate(confronto) if (x if isinstance(x, str) else tuple(x)) in
-             [(y if isinstance(y, str) else tuple(map(float, y))) for y in D["RELAZIONE_DETTAGLIO"]]]
-    det = reg("det", st.multiselect("Configurazioni da analizzare nel dettaglio", list(range(len(confronto))),
-                                    default=[i for i in v("det", def_d) if isinstance(i, int) and i < len(confronto)],
-                                    format_func=lambda i: etich[i], key=k("det")))
-    P["RELAZIONE_CONFRONTO"] = confronto
-    P["RELAZIONE_DETTAGLIO"] = [confronto[i] for i in det]
-    if not confronto:
-        errori_rel.append("Scegli almeno una configurazione da confrontare in relazione.")
-    elif len(confronto) > 4:
-        errori_rel.append(f"Al massimo 4 configurazioni a confronto (ora {len(confronto)}).")
-    if confronto and not det:
-        st.warning("Nessuna configurazione nel dettaglio: la relazione avrà solo il quadro generale e il confronto.")
+    tipo_rel = scegli(st.radio, "tipo_rel", "Che relazione ti serve?", list(TIPI_RELAZIONE),
+                      D.get("TIPO_RELAZIONE", "ottimi"), format_func=TIPI_RELAZIONE.get,
+                      help="Configurazioni già scelte: niente ricerca dell'ottimo, un capitolo per configurazione con flussi "
+                           "di cassa mese per mese e anno per anno, confronto con la bolletta e, se vuoi, iperammortamento. "
+                           "Solo per l'autoconsumo a distanza.")
+    if tipo_rel == "configurazioni" and P["CONFIGURAZIONE"] != "distanza":
+        st.warning("Questa relazione è pensata per l'autoconsumo a distanza: con l'autoconsumo in sito viene scritta la "
+                   "relazione con gli ottimi.")
+    P["TIPO_RELAZIONE"] = tipo_rel
+per_conf = tipo_rel == "configurazioni" and P["CONFIGURAZIONE"] == "distanza"
+if per_conf:
+    with st.container(border=True):
+        st.markdown("**Configurazioni da analizzare**")
+        man_def = "; ".join(f"{x[0]:g}+{x[1]:g}" for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, (list, tuple)))
+        conf_sc = _coppie(txt("conf_scelte", "Configurazioni (kWp+kWh, separate da ;) - numerate 1, 2, 3 nell'ordine",
+                              man_def, placeholder="500+800; 350+800; 500+450",
+                              help="Con l'accumulo spento scrivi 0 come kWh (es. 400+0). La griglia del fotovoltaico e "
+                                   "dell'accumulo non serve: viene ridotta da sola a queste taglie."), "Configurazioni")
+        if not conf_sc:
+            errori_rel.append("Scrivi almeno una configurazione da analizzare (es. 500+800).")
+        elif len(conf_sc) > 8:
+            errori_rel.append(f"Al massimo 8 configurazioni (ora {len(conf_sc)}).")
+        P["RELAZIONE_CONFRONTO"] = conf_sc
+        P["RELAZIONE_DETTAGLIO"] = []
+        P["TESTO_SCELTA_CONFIGURAZIONI"] = txt(
+            "testo_scelta", "Frase che introduce le configurazioni (facoltativa)", D.get("TESTO_SCELTA_CONFIGURAZIONI", ""),
+            placeholder="es. Sono analizzate tre configurazioni, emerse dall'incontro con il cliente")
+        note = txt("note_ob", "Altri paragrafi dell'obiettivo (uno per riga, facoltativi)",
+                   "\n".join(D.get("NOTE_OBIETTIVO") or []), area=True, height=80)
+        P["NOTE_OBIETTIVO"] = [x.strip() for x in note.splitlines() if x.strip()]
+        P["IPERAMMORTAMENTO"] = spunta(st.toggle, "iper", "Aggiungi il capitolo sull'iperammortamento (L. 199/2025, art. 8 "
+                                       "del DI 7/5/2026)", D.get("IPERAMMORTAMENTO", True))
+        if P["IPERAMMORTAMENTO"]:
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                P["IPER_LETTERA_MODULI"] = scegli(st.selectbox, "iper_lett", "Moduli ENEA", ["c", "b"],
+                                                  D.get("IPER_LETTERA_MODULI", "c"),
+                                                  format_func=lambda x: {"b": "Lettera b) (celle UE ≥ 23,5%)",
+                                                                         "c": "Lettera c) (bifacciali UE ≥ 24%)"}[x])
+            with c2:
+                sez = nin("iper_sez", "Sezione agevolata [kWp] (0 = automatica)", float(D.get("IPER_SEZIONE_KWP") or 0),
+                          min_value=0.0, step=10.0,
+                          help="Usata se l'intero campo supera il 105% del fabbisogno. Automatica = multiplo di 50 kWp "
+                               "più grande entro il limite.")
+                P["IPER_SEZIONE_KWP"] = sez or None
+            with c3:
+                P["IPER_ALIQUOTA_IRES"] = num("Aliquota IRES [%]", "IPER_ALIQUOTA_IRES", 0, 50, 0.5, pct=True) \
+                    if "IPER_ALIQUOTA_IRES" in D else 0.24
+            P["IPER_NOTA_MODULI"] = txt("iper_nota", "Frase sui moduli (facoltativa)", D.get("IPER_NOTA_MODULI", ""),
+                                        area=True, height=68)
+with st.container(border=True):
+    st.markdown("**Dati della relazione**")
+    if not per_conf:
+        st.caption("La relazione presenta tutti gli ottimi, poi confronta da 2 a 4 configurazioni (A, B, C, D nell'ordine "
+                   "scelto) e ne analizza alcune nel dettaglio. Se due voci portano alla stessa configurazione, compare una volta.")
+        def_c = [x for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, str) and x in VOCI_RELAZIONE]
+        man_def = "; ".join(f"{x[0]:g}+{x[1]:g}" for x in D["RELAZIONE_CONFRONTO"] if isinstance(x, (list, tuple)))
+        scelte = reg("scelte", st.multiselect("Configurazioni da confrontare, per obiettivo", list(VOCI_RELAZIONE),
+                                              default=[x for x in v("scelte", def_c) if x in VOCI_RELAZIONE],
+                                              format_func=VOCI_RELAZIONE.get, max_selections=4, key=k("scelte")))
+        manuali = _coppie(txt("manuali", "Configurazioni precise da aggiungere al confronto (kWp+kWh, separate da ;)", man_def,
+                              placeholder="400+800; 390+720", help="Vengono simulate anche se sono fuori dalla griglia."),
+                          "Confronto")
+        confronto = scelte + manuali
+        etich = [VOCI_RELAZIONE[x] if isinstance(x, str) else f"{x[0]:g} kWp + {x[1]:g} kWh" for x in confronto]
+        def_d = [i for i, x in enumerate(confronto) if (x if isinstance(x, str) else tuple(x)) in
+                 [(y if isinstance(y, str) else tuple(map(float, y))) for y in D["RELAZIONE_DETTAGLIO"]]]
+        det = reg("det", st.multiselect("Configurazioni da analizzare nel dettaglio", list(range(len(confronto))),
+                                        default=[i for i in v("det", def_d) if isinstance(i, int) and i < len(confronto)],
+                                        format_func=lambda i: etich[i], key=k("det")))
+        P["RELAZIONE_CONFRONTO"] = confronto
+        P["RELAZIONE_DETTAGLIO"] = [confronto[i] for i in det]
+        if not confronto:
+            errori_rel.append("Scegli almeno una configurazione da confrontare in relazione.")
+        elif len(confronto) > 4:
+            errori_rel.append(f"Al massimo 4 configurazioni a confronto (ora {len(confronto)}).")
+        if confronto and not det:
+            st.warning("Nessuna configurazione nel dettaglio: la relazione avrà solo il quadro generale e il confronto.")
     c1, c2 = st.columns(2)
     with c1:
-        des = nin("des", "Autosufficienza desiderata dal cliente [%] (0 = nessuna)",
-                  float((D["AUTOSUFFICIENZA_DESIDERATA"] or 0) * 100), min_value=0.0, max_value=100.0, step=1.0,
-                  help="Compare nella domanda dell'obiettivo e come linea nei grafici.")
+        des = 0 if per_conf else nin("des", "Autosufficienza desiderata dal cliente [%] (0 = nessuna)",
+                                     float((D["AUTOSUFFICIENZA_DESIDERATA"] or 0) * 100), min_value=0.0, max_value=100.0,
+                                     step=1.0, help="Compare nella domanda dell'obiettivo e come linea nei grafici.")
     P["AUTOSUFFICIENZA_DESIDERATA"] = des / 100 or None
     with c2:
         det_bp = txt("det_bp", "Configurazione per business plan e foglio Dettaglio_annuale (kWp+kWh; vuoto = proposta)",
@@ -447,22 +507,40 @@ with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria
         P["ANNO_INIZIO"] = num("Primo anno di esercizio", "ANNO_INIZIO", 2025, 2060, 1, fmt="%d")
         P["VITA_UTILE"] = num("Anni simulati", "VITA_UTILE", 1, 30, 1, fmt="%d")
         P["TASSO_ATTUALIZZAZIONE"] = num("Tasso di attualizzazione [%]", "TASSO_ATTUALIZZAZIONE", 0, 30, 0.5, pct=True)
-        P["MODALITA_CRESCITA_CONSUMI"] = scegli(st.selectbox, "crescita", "Crescita dei consumi",
-                                                ["costante", "lineare", "scalini"], D["MODALITA_CRESCITA_CONSUMI"],
-                                                help="costante: +x% fisso; lineare: +x% per ogni anno; scalini: vedi simulatore.")
-        P["AUMENTO_CONSUMI"] = num("Aumento costante dei consumi [%]", "AUMENTO_CONSUMI", -50, 200, 1, pct=True)
-        P["CRESCITA_CONSUMI"] = num("Crescita lineare annua [%]", "CRESCITA_CONSUMI", -10, 20, 0.5, pct=True)
+        CRESCITE = {"nessuna": "Nessuna crescita: consumi come misurati",
+                    "costante": "Aumento fisso (stessa % tutti gli anni)",
+                    "lineare": "Crescita lineare (+x% ogni anno)",
+                    "scalini": "A scalini (come nel simulatore)"}
+        P["MODALITA_CRESCITA_CONSUMI"] = scegli(st.selectbox, "crescita", "Crescita dei consumi", list(CRESCITE),
+                                                D["MODALITA_CRESCITA_CONSUMI"] if D["MODALITA_CRESCITA_CONSUMI"] in CRESCITE
+                                                else "nessuna", format_func=CRESCITE.get,
+                                                help="Si usa solo il valore della modalità scelta.")
+        P["AUMENTO_CONSUMI"] = num("Aumento fisso dei consumi [%]", "AUMENTO_CONSUMI", -50, 200, 1, pct=True) \
+            if P["MODALITA_CRESCITA_CONSUMI"] == "costante" else D["AUMENTO_CONSUMI"]
+        P["CRESCITA_CONSUMI"] = num("Crescita annua [%]", "CRESCITA_CONSUMI", -10, 20, 0.5, pct=True) \
+            if P["MODALITA_CRESCITA_CONSUMI"] == "lineare" else D["CRESCITA_CONSUMI"]
+        if P["MODALITA_CRESCITA_CONSUMI"] == "scalini":
+            st.caption("Scalini: " + ", ".join(f"+{a * 100:g}% dal {int(y)}° anno" for y, a in D["SCALINI_CONSUMI"])
+                       + " (si cambiano in SCALINI_CONSUMI nel simulatore).")
         P["SEED"] = num("Seme casuale", "SEED", 0, 999999, 1, fmt="%d")
     with t2:
-        P["VARIAZIONE_PREZZO_ACQUISTO"] = num("Variazione annua prezzo di acquisto [%]", "VARIAZIONE_PREZZO_ACQUISTO", -10, 20, 0.5, pct=True)
-        P["VARIAZIONE_PREZZO_VENDITA"] = num("Variazione annua prezzo di vendita [%]", "VARIAZIONE_PREZZO_VENDITA", -10, 20, 0.5, pct=True)
+        st.caption("Inflazione: di solito la stessa % su prezzo di vendita, bolletta e costi di esercizio (tab «Costi»). "
+                   "Il premio sull'energia condivisa resta fisso.")
+        P["VARIAZIONE_PREZZO_ACQUISTO"] = num("Variazione annua prezzo di acquisto / bolletta [%]", "VARIAZIONE_PREZZO_ACQUISTO", -10, 20, 0.1, pct=True)
+        P["VARIAZIONE_PREZZO_VENDITA"] = num("Variazione annua prezzo di vendita [%]", "VARIAZIONE_PREZZO_VENDITA", -10, 20, 0.1, pct=True)
         P["INCENTIVO_AUTOCONSUMO_EUR_KWH"] = num("Premio sull'energia condivisa [€/kWh]", "INCENTIVO_AUTOCONSUMO_EUR_KWH", 0, 1, 0.005, fmt="%.3f")
         P["QUOTA_PREMIO_PRODUTTORE"] = num("Quota del premio al produttore [% energia immessa]", "QUOTA_PREMIO_PRODUTTORE", 0, 100, 5, pct=True)
         pm = nin("prezzo_medio", "Prezzo medio anno 1 [€/MWh] (0 = dal file GME)", 0.0, min_value=0.0, step=5.0)
         P["PREZZO_MEDIO_ANNO1_EUR_MWH"] = pm or None
-        st.markdown("**Componenti del prezzo di acquisto**")
-        P["COMPONENTI_ACQUISTO"] = {c: nin("comp_" + c, c.replace("_", " "), float(x), step=0.001, format="%.5f")
-                                    for c, x in D["COMPONENTI_ACQUISTO"].items()}
+        st.markdown("**Componenti del prezzo di acquisto** (oltre al PUN; valori dalle bollette Axpo)")
+        ETI_COMP = {"perdite_rete": "Perdite di rete [frazione, 0,10 = 10%]", "spread_fornitore": "Spread fornitore [€/kWh]",
+                    "dispacciamento": "Dispacciamento [€/kWh]", "capacita": "Capacità [€/kWh]",
+                    "trasporto_quota_energia": "Trasporto, quota energia [€/kWh]",
+                    "oneri_ASOS_ARIM": "Oneri di sistema ASOS + ARIM [€/kWh]", "accisa": "Accisa [€/kWh]"}
+        cc = st.columns(2)
+        P["COMPONENTI_ACQUISTO"] = {c: nin_col(cc[i % 2], "comp_" + c, ETI_COMP.get(c, c.replace("_", " ")), float(x),
+                                               step=0.001, format="%.5f")
+                                    for i, (c, x) in enumerate(D["COMPONENTI_ACQUISTO"].items())}
     with t3:
         st.markdown("**Costo del fotovoltaico** (chiavi in mano, interpolato sulla taglia)")
         curva_fv = tabella_ed("curva_fv", pd.DataFrame(D["CAPEX_FV_CURVA"], columns=["kWp", "€/kWp"], dtype=float),
@@ -477,7 +555,7 @@ with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria
         P["CAPEX_BESS_FISSO"] = num("Costi fissi accumulo [€]", "CAPEX_BESS_FISSO", 0, None, 1000)
         P["OPEX_FV_EUR_KWP_ANNO"] = num("Manutenzione FV [€/kWp/anno]", "OPEX_FV_EUR_KWP_ANNO", 0, None, 1)
         P["OPEX_BESS_PCT_CAPEX"] = num("Manutenzione accumulo [% CAPEX/anno]", "OPEX_BESS_PCT_CAPEX", 0, 20, 0.1, pct=True)
-        P["INFLAZIONE_OPEX"] = num("Inflazione costi di esercizio [%]", "INFLAZIONE_OPEX", 0, 20, 0.5, pct=True)
+        P["INFLAZIONE_OPEX"] = num("Inflazione costi di esercizio [%]", "INFLAZIONE_OPEX", 0, 20, 0.1, pct=True)
         P["SOSTITUZIONE_INVERTER_PCT_CAPEX"] = num("Sostituzione inverter [% CAPEX FV]", "SOSTITUZIONE_INVERTER_PCT_CAPEX", 0, 100, 1, pct=True)
         an_inv = nin("anno_inverter", "Anno di sostituzione dell'inverter dall'avvio (0 = mai)", 0, min_value=0, max_value=30)
         P["ANNO_SOSTITUZIONE_INVERTER"] = an_inv or None
@@ -555,6 +633,11 @@ P["CAPEX_FV_CURVA"] = _curva(curva_fv, "Costo del fotovoltaico", True)
 P["CAPEX_BESS_CURVA_AC"] = _curva(curva_ac, "Costo dell'accumulo in AC", con_bess and acc == "AC")
 P["CAPEX_BESS_CURVA_DC"] = _curva(curva_dc, "Costo dell'accumulo in DC", con_bess and acc == "DC")
 errori += errori_rel
+if per_conf and P.get("RELAZIONE_CONFRONTO"):
+    fv_n = len({x[0] for x in P["RELAZIONE_CONFRONTO"]})
+    b_n = len({x[1] for x in P["RELAZIONE_CONFRONTO"]}) if con_bess else 1
+    if not con_bess and any(x[1] > 0 for x in P["RELAZIONE_CONFRONTO"]):
+        avvisi.append("L'accumulo è spento: i kWh delle configurazioni vengono ignorati.")
 n_conf = fv_n * b_n
 if n_conf > MAX_CONFIG:
     errori.append(f"{n_conf} configurazioni sono troppe (massimo {MAX_CONFIG}): allarga il passo o restringi gli intervalli.")
@@ -779,7 +862,8 @@ if job:
       docs = {os.path.basename(p): p for p in glob.glob(os.path.join(out, "*.docx"))}
       if docs and not pdfs:
           st.info("Conversione in PDF non disponibile su questo server (manca LibreOffice): scarica i file Word.")
-      nomi = {"relazione_20anni_FV_BESS": "Relazione tecnico-economica", "business_plan_FV_BESS": "Business plan"}
+      nomi = {"relazione_20anni_FV_BESS": "Relazione tecnico-economica",
+              "relazione_configurazioni_FV_BESS": "Relazione per configurazioni", "business_plan_FV_BESS": "Business plan"}
       for base, titolo in nomi.items():
           cols = st.columns(2)
           if base + ".pdf" in pdfs:
