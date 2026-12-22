@@ -882,6 +882,11 @@ if job:
       if ss.get("zip") and os.path.exists(ss.zip):
           st.download_button("⬇️ Scarica lo zip", open(ss.zip, "rb").read(), file_name="risultati_FV_BESS.zip",
                              key="zipdl", width="stretch")
+      if os.path.exists(CACHE_PVGIS):
+          st.download_button("☀️ Dati PVGIS scaricati (pvgis_cache.json)", open(CACHE_PVGIS, "rb").read(),
+                             file_name="pvgis_cache.json", mime="application/json", key="pvgis_dl", width="stretch",
+                             help="Producibilità oraria PVGIS di tutti i siti simulati da quando l'app è stata avviata: "
+                                  "serve per rifare la simulazione altrove con gli stessi dati.")
 
       graf = sorted(glob.glob(os.path.join(out, "grafici_20anni", "*.png")))
       graf_rel = sorted(glob.glob(os.path.join(out, "grafici_20anni", "per_relazione", "generali", "G*.png")))
