@@ -553,8 +553,18 @@ with st.expander("⚙️ Impostazioni avanzate (consumi, prezzi, costi, batteria
         curva_dc = tabella_ed("curva_dc", pd.DataFrame(D["CAPEX_BESS_CURVA_DC"], columns=["kWh", "€/kWh"], dtype=float),
                               float_cols=("kWh", "€/kWh"), num_rows="dynamic", hide_index=True, width="stretch")
         P["CAPEX_BESS_FISSO"] = num("Costi fissi accumulo [€]", "CAPEX_BESS_FISSO", 0, None, 1000)
-        P["OPEX_FV_EUR_KWP_ANNO"] = num("Manutenzione FV [€/kWp/anno]", "OPEX_FV_EUR_KWP_ANNO", 0, None, 1)
-        P["OPEX_BESS_PCT_CAPEX"] = num("Manutenzione accumulo [% CAPEX/anno]", "OPEX_BESS_PCT_CAPEX", 0, 20, 0.1, pct=True)
+        opex_fisso = spunta(st.toggle, "opex_fisso_on", "Costi di esercizio fissi (stessa cifra per tutte le configurazioni)",
+                            bool(D.get("OPEX_FISSO_EUR_ANNO")),
+                            help="Es. 5.000 €/anno IVA esclusa, come per il Falconiere. Spento: manutenzione FV in €/kWp "
+                                 "più una % del costo dell'accumulo.")
+        if opex_fisso:
+            P["OPEX_FISSO_EUR_ANNO"] = nin("opex_fisso", "Costi di esercizio fissi [€/anno, primo anno, IVA esclusa]",
+                                           float(D.get("OPEX_FISSO_EUR_ANNO") or 5000), min_value=0.0, step=500.0)
+            P["OPEX_FV_EUR_KWP_ANNO"], P["OPEX_BESS_PCT_CAPEX"] = D["OPEX_FV_EUR_KWP_ANNO"], D["OPEX_BESS_PCT_CAPEX"]
+        else:
+            P["OPEX_FISSO_EUR_ANNO"] = 0
+            P["OPEX_FV_EUR_KWP_ANNO"] = num("Manutenzione FV [€/kWp/anno]", "OPEX_FV_EUR_KWP_ANNO", 0, None, 1)
+            P["OPEX_BESS_PCT_CAPEX"] = num("Manutenzione accumulo [% CAPEX/anno]", "OPEX_BESS_PCT_CAPEX", 0, 20, 0.1, pct=True)
         P["INFLAZIONE_OPEX"] = num("Inflazione costi di esercizio [%]", "INFLAZIONE_OPEX", 0, 20, 0.1, pct=True)
         P["SOSTITUZIONE_INVERTER_PCT_CAPEX"] = num("Sostituzione inverter [% CAPEX FV]", "SOSTITUZIONE_INVERTER_PCT_CAPEX", 0, 100, 1, pct=True)
         an_inv = nin("anno_inverter", "Anno di sostituzione dell'inverter dall'avvio (0 = mai)", 0, min_value=0, max_value=30)

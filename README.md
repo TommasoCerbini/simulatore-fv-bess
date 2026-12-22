@@ -37,6 +37,9 @@ Dal telefono, collegato alla stessa rete Wi-Fi, apri `http://IP-DEL-PC:8501`. Pe
 - **Crescita dei consumi**: nuova scelta «Nessuna crescita» (predefinita); si mostra solo il valore della modalità scelta.
 - Componenti del prezzo di acquisto aggiornate dalle bollette Axpo; inflazione predefinita 1,8% su vendita, bolletta e
   costi di esercizio.
+- **Costi di esercizio fissi** (es. 5.000 €/anno, come Falconiere) in alternativa a €/kWp + % accumulo.
+- Relazione per configurazioni impaginata come quella inviata al Falconiere (rev1 del 15/12).
+- Pulsante per scaricare i dati PVGIS (`pvgis_cache.json`) a fine simulazione.
 - Excel: fogli `Flussi_mese_<n>` e `Flussi_anno_<n>` con bolletta, differenza e colonna vuota per la rata del mutuo.
 
 ## Uso
