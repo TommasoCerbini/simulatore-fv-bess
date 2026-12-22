@@ -1,5 +1,9 @@
 [server]
 maxUploadSize = 50
+# colori di WattLas
 [theme]
 base = "light"
-primaryColor = "#d35400"
+primaryColor = "#133453"
+backgroundColor = "#f4f6f9"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#16202b"
